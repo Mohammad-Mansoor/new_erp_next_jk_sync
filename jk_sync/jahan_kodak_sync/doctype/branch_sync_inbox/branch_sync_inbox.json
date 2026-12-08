@@ -7,12 +7,71 @@
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
+  "section_event_identity",
   "event_id",
-  "payload_hash",
   "branch_id",
-  "status"
+  "branch_seq_id",
+  "event_type",
+  "column_break_identity",
+  "owner_user",
+  "payload_hash",
+  "migrated_v2",
+  "section_source_document",
+  "source_doctype",
+  "source_docname",
+  "column_break_source_document",
+  "posting_datetime",
+  "merge_log_posting_date",
+  "merge_log_posting_time",
+  "section_sync_status",
+  "status",
+  "failed_stage",
+  "resume_status",
+  "column_break_results",
+  "remote_doctype",
+  "remote_docname",
+  "consolidated_sales_invoice",
+  "processed_at",
+  "section_retry_info",
+  "retry_count",
+  "next_retry_at",
+  "last_attempt_at",
+  "column_break_manual_retry",
+  "last_manual_retry_by",
+  "last_manual_retry_at",
+  "section_error_details",
+  "error_category",
+  "last_error_summary",
+  "blocked_reason_summary",
+  "error_history",
+  "error_log",
+  "section_break_scheduling",
+  "stage2_priority",
+  "unmet_stage2_deps",
+  "unmet_stage3_deps",
+  "column_break_stage3",
+  "authoritative_warehouse",
+  "stage3_group_key",
+  "warehouses_verified",
+  "section_break_lease",
+  "locked_by",
+  "claim_token",
+  "locked_at",
+  "lease_expires_at",
+  "column_break_retry",
+  "fence_version",
+  "payload_pruned_at",
+  "awaiting_legacy_payload",
+  "legacy_hash_missing",
+  "section_break_payload",
+  "payload"
  ],
  "fields": [
+  {
+   "fieldname": "section_event_identity",
+   "fieldtype": "Section Break",
+   "label": "Event Identity & Branch Information"
+  },
   {
    "fieldname": "event_id",
    "fieldtype": "Data",
@@ -22,31 +81,334 @@
    "unique": 1
   },
   {
-   "fieldname": "payload_hash",
-   "fieldtype": "Data",
-   "in_list_view": 1,
-   "label": "Payload Hash",
-   "reqd": 1
-  },
-  {
    "fieldname": "branch_id",
    "fieldtype": "Data",
    "in_list_view": 1,
+   "in_standard_filter": 1,
    "label": "Branch ID",
    "reqd": 1
   },
   {
-   "default": "PROCESSED",
+   "fieldname": "branch_seq_id",
+   "fieldtype": "Long Int",
+   "in_list_view": 1,
+   "label": "Branch Seq ID"
+  },
+  {
+   "fieldname": "event_type",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Event Type",
+   "length": 64
+  },
+  {
+   "fieldname": "column_break_identity",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "owner_user",
+   "fieldtype": "Data",
+   "label": "Owner User"
+  },
+  {
+   "fieldname": "payload_hash",
+   "fieldtype": "Data",
+   "label": "Payload Hash"
+  },
+  {
+   "default": "0",
+   "fieldname": "migrated_v2",
+   "fieldtype": "Check",
+   "label": "Migrated v2"
+  },
+  {
+   "fieldname": "section_source_document",
+   "fieldtype": "Section Break",
+   "label": "Source Document"
+  },
+  {
+   "fieldname": "source_doctype",
+   "fieldtype": "Data",
+   "in_standard_filter": 1,
+   "label": "Source DocType"
+  },
+  {
+   "fieldname": "source_docname",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Source Document"
+  },
+  {
+   "fieldname": "column_break_source_document",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "posting_datetime",
+   "fieldtype": "Datetime",
+   "label": "Posting Datetime"
+  },
+  {
+   "fieldname": "merge_log_posting_date",
+   "fieldtype": "Date",
+   "label": "Merge Log Posting Date"
+  },
+  {
+   "fieldname": "merge_log_posting_time",
+   "fieldtype": "Time",
+   "label": "Merge Log Posting Time"
+  },
+  {
+   "fieldname": "section_sync_status",
+   "fieldtype": "Section Break",
+   "label": "Synchronization Status & Cloud Processing"
+  },
+  {
+   "default": "RECEIVED",
    "fieldname": "status",
    "fieldtype": "Select",
+   "in_global_search": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
    "label": "Status",
-   "options": "PROCESSING\nPROCESSED\nFAILED"
+   "options": "RECEIVED\nSTAGE2_PROCESSING\nSTAGE2_RETRY_WAIT\nSTAGE2_DONE\nSTAGE3_PROCESSING\nSTAGE3_RETRY_WAIT\nBLOCKED_BY_DEPENDENCY\nDEAD_LETTER\nPROCESSED\nPROCESSING\nFAILED"
+  },
+  {
+   "fieldname": "failed_stage",
+   "fieldtype": "Select",
+   "in_standard_filter": 1,
+   "label": "Failed Stage",
+   "options": "\nSTAGE1\nSTAGE2\nSTAGE3"
+  },
+  {
+   "fieldname": "resume_status",
+   "fieldtype": "Data",
+   "label": "Resume Status",
+   "length": 32
+  },
+  {
+   "fieldname": "column_break_results",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "remote_doctype",
+   "fieldtype": "Data",
+   "label": "Cloud DocType"
+  },
+  {
+   "fieldname": "remote_docname",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Cloud Document"
+  },
+  {
+   "fieldname": "consolidated_sales_invoice",
+   "fieldtype": "Data",
+   "label": "Consolidated Sales Invoice"
+  },
+  {
+   "fieldname": "processed_at",
+   "fieldtype": "Datetime",
+   "label": "Processed At"
+  },
+  {
+   "fieldname": "section_retry_info",
+   "fieldtype": "Section Break",
+   "label": "Retry Information"
+  },
+  {
+   "default": "0",
+   "fieldname": "retry_count",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Retry Count"
+  },
+  {
+   "fieldname": "next_retry_at",
+   "fieldtype": "Datetime",
+   "label": "Next Retry At"
+  },
+  {
+   "fieldname": "last_attempt_at",
+   "fieldtype": "Datetime",
+   "label": "Last Attempt At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_manual_retry",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "last_manual_retry_by",
+   "fieldtype": "Data",
+   "label": "Last Manual Retry By",
+   "length": 140,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_manual_retry_at",
+   "fieldtype": "Datetime",
+   "label": "Last Manual Retry At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_error_details",
+   "fieldtype": "Section Break",
+   "label": "Error Details & Attempt History"
+  },
+  {
+   "fieldname": "error_category",
+   "fieldtype": "Data",
+   "in_standard_filter": 1,
+   "label": "Error Category",
+   "length": 64,
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_error_summary",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "Last Error Summary",
+   "read_only": 1
+  },
+  {
+   "fieldname": "blocked_reason_summary",
+   "fieldtype": "Small Text",
+   "label": "Blocked Reason Summary"
+  },
+  {
+   "fieldname": "error_history",
+   "fieldtype": "Long Text",
+   "label": "Attempt & Error History",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "error_log",
+   "fieldtype": "Long Text",
+   "label": "Latest Diagnostic Error Log"
+  },
+  {
+   "fieldname": "section_break_scheduling",
+   "fieldtype": "Section Break",
+   "label": "Stage 2 / Stage 3 Scheduling"
+  },
+  {
+   "default": "20",
+   "fieldname": "stage2_priority",
+   "fieldtype": "Int",
+   "label": "Stage 2 Priority"
+  },
+  {
+   "default": "0",
+   "fieldname": "unmet_stage2_deps",
+   "fieldtype": "Int",
+   "label": "Unmet Stage 2 Deps"
+  },
+  {
+   "default": "0",
+   "fieldname": "unmet_stage3_deps",
+   "fieldtype": "Int",
+   "label": "Unmet Stage 3 Deps"
+  },
+  {
+   "fieldname": "column_break_stage3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "authoritative_warehouse",
+   "fieldtype": "Data",
+   "label": "Authoritative Warehouse"
+  },
+  {
+   "fieldname": "stage3_group_key",
+   "fieldtype": "Data",
+   "label": "Stage 3 Group Key",
+   "length": 255
+  },
+  {
+   "default": "0",
+   "fieldname": "warehouses_verified",
+   "fieldtype": "Check",
+   "label": "Warehouses Verified"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "section_break_lease",
+   "fieldtype": "Section Break",
+   "label": "Technical Diagnostics, Lease & Fencing"
+  },
+  {
+   "fieldname": "locked_by",
+   "fieldtype": "Data",
+   "label": "Locked By",
+   "length": 160,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "claim_token",
+   "fieldtype": "Data",
+   "label": "Claim Token",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "locked_at",
+   "fieldtype": "Datetime",
+   "label": "Locked At",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "lease_expires_at",
+   "fieldtype": "Datetime",
+   "label": "Lease Expires At",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_retry",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "fence_version",
+   "fieldtype": "Long Int",
+   "label": "Fence Version",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "payload_pruned_at",
+   "fieldtype": "Datetime",
+   "label": "Payload Pruned At"
+  },
+  {
+   "default": "0",
+   "fieldname": "awaiting_legacy_payload",
+   "fieldtype": "Check",
+   "label": "Awaiting Legacy Payload"
+  },
+  {
+   "default": "0",
+   "fieldname": "legacy_hash_missing",
+   "fieldtype": "Check",
+   "label": "Legacy Hash Missing"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "section_break_payload",
+   "fieldtype": "Section Break",
+   "label": "Payload Snapshot"
+  },
+  {
+   "fieldname": "payload",
+   "fieldtype": "Long Text",
+   "label": "Payload"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-14 21:56:10.972417",
+ "modified": "2026-12-05 13:20:00.000000",
  "modified_by": "Administrator",
  "module": "Jahan Kodak Sync",
  "name": "Branch Sync Inbox",

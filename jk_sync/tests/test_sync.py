@@ -35,11 +35,34 @@ class TestJKSync(unittest.TestCase):
         except frappe.exceptions.DuplicateEntryError:
             pass
         
+    def setUp(self):
+        self._inbox_ids = []
+        self._outbox_names = []
+        self._stock_ids = []
+        self._merge_uuids = []
+
+    def tearDown(self):
+        try:
+            frappe.db.rollback()
+        except Exception:
+            pass
+        for tbl, col, vals in (
+            ("tabBranch Sync Inbox", "event_id", self._inbox_ids),
+            ("tabBranch Sync Outbox", "name", self._outbox_names),
+            ("tabLocal Stock Sync Log", "stock_delta_id", self._stock_ids),
+            ("tabCustomer Merge Log", "old_customer_uuid", self._merge_uuids),
+        ):
+            if vals:
+                ph = ", ".join(["%s"] * len(vals))
+                frappe.db.sql(f"DELETE FROM `{tbl}` WHERE `{col}` IN ({ph})", tuple(vals))
+        frappe.db.commit()
+
     def test_inbox_concurrency(self):
         """
         Simulate 3 concurrent requests hitting the Inbox Receiver for the same event_id.
         """
         event_id = str(uuid.uuid4())
+        self._inbox_ids.append(event_id)
         payload_hash = "H1"
         branch_id = "BR01"
         
@@ -74,6 +97,7 @@ class TestJKSync(unittest.TestCase):
         Simulate a stock delta arriving, being processed, and then arriving again (Lost ACK).
         """
         stock_delta_id = str(uuid.uuid4())
+        self._stock_ids.append(stock_delta_id)
         
         # First arrival
         doc = frappe.get_doc({
@@ -107,6 +131,7 @@ class TestJKSync(unittest.TestCase):
         A = f"A_{uid}"
         B = f"B_{uid}"
         C = f"C_{uid}"
+        self._merge_uuids.extend([A, B])
         
         frappe.get_doc({
             "doctype": "Customer Merge Log",
@@ -146,4 +171,5 @@ class TestJKSync(unittest.TestCase):
         """
         inv_event_id = enqueue_event("POS Invoice", {"name": "POS-01"})
         closing_event_id = enqueue_event("POS Closing", {"name": "CLOSING-01"}, depends_on=[inv_event_id])
+        self._outbox_names.extend([inv_event_id, closing_event_id])
         process_outbox() 

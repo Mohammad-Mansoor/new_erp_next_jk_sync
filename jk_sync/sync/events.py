@@ -1,8 +1,11 @@
 import frappe
+from frappe.utils import cint
 from jk_sync.sync.outbox import enqueue_event
 
 def is_branch_server():
     config = frappe.get_single("Branch Sync Config")
+    if cint(getattr(config, "is_cloud", 0)):
+        return False
     return bool(config.cloud_url and config.branch_id)
 
 def autoname_with_branch(doc, method):
@@ -59,10 +62,49 @@ def autoname_with_branch(doc, method):
     # If it exhausts 1000 retries or breaks from static names, it will just exit the loop
     # and Frappe will throw a Duplicate Name error natively if it tries to insert.
 
+def _resolve_local_open_pos_opening_entry(doc) -> str | None:
+    """Resolve the active Open POS Opening Entry matching a locally submitted POS Invoice."""
+    pos_profile = (doc.get("pos_profile") or "").strip() if hasattr(doc, "get") else (getattr(doc, "pos_profile", None) or "").strip()
+    company = (doc.get("company") or "").strip() if hasattr(doc, "get") else (getattr(doc, "company", None) or "").strip()
+    owner = (doc.get("owner") or "").strip() if hasattr(doc, "get") else (getattr(doc, "owner", None) or "").strip()
+    if not pos_profile:
+        return None
+
+    for filters in (
+        {"pos_profile": pos_profile, "company": company, "user": owner, "docstatus": 1, "status": "Open"},
+        {"pos_profile": pos_profile, "company": company, "docstatus": 1, "status": "Open"},
+    ):
+        clean_filters = {k: v for k, v in filters.items() if v is not None and v != ""}
+        rows = frappe.get_all(
+            "POS Opening Entry",
+            filters=clean_filters,
+            pluck="name",
+            order_by="period_start_date desc, creation desc",
+            limit=1,
+            ignore_permissions=True,
+        )
+        if rows:
+            return str(rows[0])
+    return None
+
+
 def on_pos_invoice_submit(doc, method):
     if getattr(frappe.flags, "is_syncing", False) or not is_branch_server():
         return
-    enqueue_event("POS Invoice", {"doc": doc.as_dict()})
+    doc_dict = doc.as_dict()
+    if not (doc_dict.get("custom_pos_opening_entry") or "").strip():
+        opening_name = _resolve_local_open_pos_opening_entry(doc)
+        if opening_name:
+            doc_dict["custom_pos_opening_entry"] = opening_name
+            if frappe.db.has_column("POS Invoice", "custom_pos_opening_entry"):
+                frappe.db.set_value(
+                    "POS Invoice",
+                    doc.name,
+                    "custom_pos_opening_entry",
+                    opening_name,
+                    update_modified=False,
+                )
+    enqueue_event("POS Invoice", {"doc": doc_dict})
 
 def on_pos_exchange_submit(doc, method):
     if getattr(frappe.flags, "is_syncing", False) or not is_branch_server():

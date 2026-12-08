@@ -9,7 +9,8 @@
  "field_order": [
   "branch_id",
   "api_key",
-  "api_secret"
+  "api_secret",
+  "is_active"
  ],
  "fields": [
   {
@@ -32,6 +33,13 @@
    "fieldtype": "Password",
    "label": "API Secret",
    "reqd": 1
+  },
+  {
+   "default": "1",
+   "fieldname": "is_active",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Is Active"
   }
  ],
  "grid_page_length": 50,

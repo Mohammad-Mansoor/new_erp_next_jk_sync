@@ -7,16 +7,60 @@
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
+  "section_event_identity",
   "event_id",
+  "seq_id",
   "event_type",
-  "payload",
+  "column_break_identity",
+  "branch_id",
+  "migrated_v2",
+  "section_source_document",
+  "source_doctype",
+  "source_docname",
+  "column_break_source_document",
+  "business_key",
+  "pos_opening_entry",
+  "section_sync_status",
   "status",
+  "cloud_status",
+  "column_break_timing",
+  "sent_at",
+  "completed_at",
+  "section_retry_info",
+  "retry_count",
+  "next_retry_at",
+  "last_attempt_at",
+  "column_break_manual_retry",
+  "last_manual_retry_by",
+  "last_manual_retry_at",
+  "section_error_details",
+  "error_category",
+  "last_error_summary",
+  "error_history",
+  "error_log",
+  "section_cloud_processing",
+  "cloud_docname",
+  "consolidated_sales_invoice",
+  "column_break_cloud_refs",
+  "merge_log_posting_date",
+  "merge_log_posting_time",
+  "section_technical_diagnostics",
   "locked_by",
   "claim_token",
   "locked_at",
-  "error_log"
+  "lease_expires_at",
+  "column_break_retry",
+  "fence_version",
+  "depends_on",
+  "depends_on_json",
+  "payload"
  ],
  "fields": [
+  {
+   "fieldname": "section_event_identity",
+   "fieldtype": "Section Break",
+   "label": "Event Identity & Branch Information"
+  },
   {
    "fieldname": "event_id",
    "fieldtype": "Data",
@@ -26,29 +70,223 @@
    "unique": 1
   },
   {
+   "fieldname": "seq_id",
+   "fieldtype": "Long Int",
+   "in_list_view": 1,
+   "label": "Sequence ID",
+   "read_only": 1,
+   "unique": 1
+  },
+  {
    "fieldname": "event_type",
    "fieldtype": "Select",
    "in_list_view": 1,
+   "in_standard_filter": 1,
    "label": "Event Type",
    "options": "POS Invoice\nPOS Exchange\nPOS Opening\nPOS Closing\nCustomer\nItem",
    "reqd": 1
   },
   {
-   "fieldname": "payload",
-   "fieldtype": "JSON",
-   "label": "Payload"
+   "fieldname": "column_break_identity",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "branch_id",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Branch ID",
+   "length": 140,
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "migrated_v2",
+   "fieldtype": "Check",
+   "label": "Migrated v2"
+  },
+  {
+   "fieldname": "section_source_document",
+   "fieldtype": "Section Break",
+   "label": "Source Document"
+  },
+  {
+   "fieldname": "source_doctype",
+   "fieldtype": "Data",
+   "in_standard_filter": 1,
+   "label": "Source DocType"
+  },
+  {
+   "fieldname": "source_docname",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Source Document"
+  },
+  {
+   "fieldname": "column_break_source_document",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "business_key",
+   "fieldtype": "Data",
+   "label": "Business Key",
+   "length": 285
+  },
+  {
+   "fieldname": "pos_opening_entry",
+   "fieldtype": "Data",
+   "label": "POS Opening Entry"
+  },
+  {
+   "fieldname": "section_sync_status",
+   "fieldtype": "Section Break",
+   "label": "Synchronization Status"
   },
   {
    "default": "PENDING",
    "fieldname": "status",
    "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
    "label": "Status",
-   "options": "PENDING\nPROCESSING\nSUCCESS\nRETRYABLE_FAILED\nPERMANENT_FAILED"
+   "options": "PENDING\nSENDING\nRETRY_SEND\nSENT_AWAITING_PROCESSING\nBLOCKED_CLOUD\nDEAD_LETTER_CLOUD\nSUCCESS\nPROCESSING\nPROCESSED\nRETRYABLE_FAILED\nPERMANENT_FAILED"
+  },
+  {
+   "fieldname": "cloud_status",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Cloud Status",
+   "length": 64
+  },
+  {
+   "fieldname": "column_break_timing",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "sent_at",
+   "fieldtype": "Datetime",
+   "label": "Sent At"
+  },
+  {
+   "fieldname": "completed_at",
+   "fieldtype": "Datetime",
+   "label": "Completed At"
+  },
+  {
+   "fieldname": "section_retry_info",
+   "fieldtype": "Section Break",
+   "label": "Retry Information"
+  },
+  {
+   "default": "0",
+   "fieldname": "retry_count",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Retry Count"
+  },
+  {
+   "fieldname": "next_retry_at",
+   "fieldtype": "Datetime",
+   "label": "Next Retry At"
+  },
+  {
+   "fieldname": "last_attempt_at",
+   "fieldtype": "Datetime",
+   "label": "Last Attempt At",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_manual_retry",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "last_manual_retry_by",
+   "fieldtype": "Data",
+   "label": "Last Manual Retry By",
+   "length": 140,
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_manual_retry_at",
+   "fieldtype": "Datetime",
+   "label": "Last Manual Retry At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_error_details",
+   "fieldtype": "Section Break",
+   "label": "Error Details & Attempt History"
+  },
+  {
+   "fieldname": "error_category",
+   "fieldtype": "Data",
+   "in_standard_filter": 1,
+   "label": "Error Category",
+   "length": 64,
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_error_summary",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "Last Error Summary",
+   "read_only": 1
+  },
+  {
+   "fieldname": "error_history",
+   "fieldtype": "Long Text",
+   "label": "Attempt & Error History",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "error_log",
+   "fieldtype": "Long Text",
+   "label": "Latest Diagnostic Error Log"
+  },
+  {
+   "fieldname": "section_cloud_processing",
+   "fieldtype": "Section Break",
+   "label": "Cloud Processing Information"
+  },
+  {
+   "fieldname": "cloud_docname",
+   "fieldtype": "Data",
+   "label": "Cloud DocName"
+  },
+  {
+   "fieldname": "consolidated_sales_invoice",
+   "fieldtype": "Data",
+   "label": "Consolidated Sales Invoice"
+  },
+  {
+   "fieldname": "column_break_cloud_refs",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "merge_log_posting_date",
+   "fieldtype": "Date",
+   "label": "Merge Log Posting Date"
+  },
+  {
+   "fieldname": "merge_log_posting_time",
+   "fieldtype": "Time",
+   "label": "Merge Log Posting Time"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "section_technical_diagnostics",
+   "fieldtype": "Section Break",
+   "label": "Technical Diagnostics & Lease Fencing"
   },
   {
    "fieldname": "locked_by",
    "fieldtype": "Data",
    "label": "Locked By",
+   "length": 160,
    "no_copy": 1
   },
   {
@@ -64,15 +302,42 @@
    "no_copy": 1
   },
   {
-   "fieldname": "error_log",
+   "fieldname": "lease_expires_at",
+   "fieldtype": "Datetime",
+   "label": "Lease Expires At",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_retry",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "fieldname": "fence_version",
+   "fieldtype": "Long Int",
+   "label": "Fence Version",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "depends_on",
    "fieldtype": "Text",
-   "label": "Error Log"
+   "label": "Depends On (Legacy)"
+  },
+  {
+   "fieldname": "depends_on_json",
+   "fieldtype": "Long Text",
+   "label": "Depends On (v2 JSON)"
+  },
+  {
+   "fieldname": "payload",
+   "fieldtype": "Long Text",
+   "label": "Payload"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-14 20:34:32.117613",
+ "modified": "2026-12-05 13:20:00.000000",
  "modified_by": "Administrator",
  "module": "Jahan Kodak Sync",
  "name": "Branch Sync Outbox",
