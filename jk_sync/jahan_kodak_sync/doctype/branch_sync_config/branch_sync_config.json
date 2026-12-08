@@ -5,13 +5,29 @@
  "doctype": "DocType",
  "editable_grid": 1,
  "engine": "InnoDB",
- "field_order": [
+  "field_order": [
   "branch_id",
   "api_key",
   "api_secret",
   "cloud_url",
   "is_cloud",
-  "last_master_data_sync"
+  "last_master_data_sync",
+  "section_break_sync_v2",
+  "sync_v2_enabled",
+  "batch_size",
+  "last_status_cursor",
+  "column_break_sync_v2",
+  "inbox_payload_retention_days",
+  "status_change_retention_days",
+  "section_break_monitoring",
+  "heartbeat_interval_seconds",
+  "heartbeat_timeout_seconds",
+  "long_running_job_threshold_seconds",
+  "metrics_retention_days",
+  "column_break_worker_topology",
+  "stage2_worker_count",
+  "stage3_worker_count",
+  "gunicorn_worker_count"
  ],
  "fields": [
   {
@@ -47,13 +63,108 @@
    "fieldtype": "Datetime",
    "label": "Last Master Data Sync",
    "read_only": 1
+  },
+  {
+   "fieldname": "section_break_sync_v2",
+   "fieldtype": "Section Break",
+   "label": "Sync v2 Settings"
+  },
+  {
+   "default": "0",
+   "description": "Enable Sync v2 Local/Cloud pipelines. Keep disabled until cutover.",
+   "fieldname": "sync_v2_enabled",
+   "fieldtype": "Check",
+   "label": "Enable Sync v2"
+  },
+  {
+   "default": "100",
+   "fieldname": "batch_size",
+   "fieldtype": "Int",
+   "label": "Outbox Batch Size"
+  },
+  {
+   "default": "0",
+   "fieldname": "last_status_cursor",
+   "fieldtype": "Long Int",
+   "label": "Last Status Cursor",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_sync_v2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "45",
+   "fieldname": "inbox_payload_retention_days",
+   "fieldtype": "Int",
+   "label": "Inbox Payload Retention (Days)"
+  },
+  {
+   "default": "30",
+   "fieldname": "status_change_retention_days",
+   "fieldtype": "Int",
+   "label": "Status Change Retention (Days)"
+  },
+  {
+   "fieldname": "section_break_monitoring",
+   "fieldtype": "Section Break",
+   "label": "Monitoring & Worker Topology"
+  },
+  {
+   "default": "5",
+   "fieldname": "heartbeat_interval_seconds",
+   "fieldtype": "Int",
+   "label": "Worker Heartbeat Interval (Seconds)"
+  },
+  {
+   "default": "180",
+   "fieldname": "heartbeat_timeout_seconds",
+   "fieldtype": "Int",
+   "label": "Worker Offline Timeout (Seconds)"
+  },
+  {
+   "default": "120",
+   "fieldname": "long_running_job_threshold_seconds",
+   "fieldtype": "Int",
+   "label": "Long-Running Job Threshold (Seconds)"
+  },
+  {
+   "default": "90",
+   "fieldname": "metrics_retention_days",
+   "fieldtype": "Int",
+   "label": "Metrics Bucket Retention (Days)"
+  },
+  {
+   "fieldname": "column_break_worker_topology",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "3",
+   "description": "Target Supervisor workers for jk_sync_stage2 queue on Cloud.",
+   "fieldname": "stage2_worker_count",
+   "fieldtype": "Int",
+   "label": "Cloud Stage 2 Workers"
+  },
+  {
+   "default": "3",
+   "description": "Target Supervisor workers for jk_sync_stage3 queue on Cloud.",
+   "fieldname": "stage3_worker_count",
+   "fieldtype": "Int",
+   "label": "Cloud Stage 3 Workers"
+  },
+  {
+   "default": "6",
+   "description": "Target Gunicorn web workers on Cloud (or 4 on Branch).",
+   "fieldname": "gunicorn_worker_count",
+   "fieldtype": "Int",
+   "label": "Target Web Workers"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2026-09-14 20:34:30.950965",
+ "modified": "2026-11-26 19:50:00.000000",
  "modified_by": "Administrator",
  "module": "Jahan Kodak Sync",
  "name": "Branch Sync Config",

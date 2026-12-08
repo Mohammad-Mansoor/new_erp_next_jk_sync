@@ -1,4 +1,5 @@
 import frappe
+from jk_sync.sync.validators import validate_pos_single_warehouse
 
 def handle_pos_invoice(payload):
     """
@@ -14,6 +15,10 @@ def handle_pos_invoice(payload):
     doc_dict.pop("modified", None)
     
     doc = frappe.get_doc(doc_dict)
+    # Phase 1D (Refinement #1 & #4): validate Option 2A single-warehouse invariant BEFORE
+    # insert/submit so invalid or legacy multi-warehouse synced POS Invoices fail cleanly
+    # without creating partial POS Invoice / Sales Invoice / GL / SLE records.
+    validate_pos_single_warehouse(doc, is_synced=True)
     doc.flags.ignore_validate = True
     doc.run_before_save_methods = lambda *args, **kwargs: None
     # Important: set_name=True ensures we use the exact name (e.g. POS-BR01-0001) from the branch

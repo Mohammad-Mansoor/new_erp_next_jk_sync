@@ -12,6 +12,18 @@ def receive_sync_event():
     Implements a strict Atomic Insert Barrier to prevent concurrent execution.
     """
     try:
+        try:
+            sync_v2 = int(frappe.db.get_single_value("Branch Sync Config", "sync_v2_enabled") or 0)
+        except Exception:
+            sync_v2 = 0
+        if sync_v2 == 1:
+            frappe.local.response["http_status_code"] = 410
+            return {
+                "status": "PERMANENT_FAILED",
+                "error_code": "V1_ENDPOINT_DEPRECATED",
+                "message": "Legacy receive_sync_event is disabled when sync_v2_enabled=1; use receive_sync_batch.",
+            }
+
         # 1. Read headers
         branch_id = frappe.request.headers.get("X-Branch-ID")
         timestamp_str = frappe.request.headers.get("X-Timestamp")
@@ -197,3 +209,40 @@ def mark_inbox_failed(event_id, claim_token):
         WHERE event_id = %s AND claim_token = %s
     """, (event_id, claim_token))
     frappe.db.commit()
+
+
+@frappe.whitelist(allow_guest=True)
+def receive_sync_batch():
+    """
+    Sync v2 Stage 1 Cloud endpoint for fast, durable batch reception.
+    Validates HMAC/branch identity, persists accepted events durably into
+    `tabBranch Sync Inbox` inside a strict transaction, and returns per-event
+    acknowledgments without executing ERPNext business processing inline.
+    """
+    from jk_sync.sync.stage1 import handle_receive_sync_batch_request
+
+    return handle_receive_sync_batch_request()
+
+
+@frappe.whitelist(allow_guest=True)
+def get_branch_status_updates():
+    """
+    Sync v2 Cloud-to-Branch paginated status feedback endpoint.
+    Authenticates branch via HMAC-SHA256, isolates results strictly to the
+    requesting branch_id, and returns durable status updates after `after_cursor`.
+    """
+    from jk_sync.sync.status_feed import handle_get_branch_status_updates_request
+
+    return handle_get_branch_status_updates_request()
+
+
+@frappe.whitelist(allow_guest=True)
+def reconcile_branch_outbox_states():
+    """
+    Sync v2 Cloud-to-Branch cursor-gap reconciliation endpoint.
+    Authenticates branch via HMAC-SHA256 and returns authoritative Inbox outcomes
+    for requested event_ids strictly scoped to the authenticated branch.
+    """
+    from jk_sync.sync.status_feed import handle_reconcile_branch_outbox_states_request
+
+    return handle_reconcile_branch_outbox_states_request()

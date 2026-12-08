@@ -11,12 +11,32 @@ app_license = "mit"
 # required_apps = []
 
 fixtures = [
-	"Custom Field",
+	{
+		"dt": "Custom Field",
+		"or_filters": [
+			["module", "=", "Jahan Kodak Sync"],
+			[
+				"name",
+				"in",
+				[
+					"Customer-customer_sync_id",
+					"User-branch_id",
+					"Warehouse-branch_id",
+					"POS Invoice-custom_pos_opening_entry",
+				],
+			],
+		],
+	},
 	"Client Script",
 	"Server Script",
-	"Property Setter",
+	{
+		"dt": "Property Setter",
+		"filters": [
+			["module", "=", "Jahan Kodak Sync"],
+		],
+	},
 	"Custom DocPerm",
-	"Print Format"
+	"Print Format",
 ]
 
 # Each item in the list will be shown as an app in the apps page
@@ -160,6 +180,9 @@ doc_events = {
 	},
 	"POS Invoice": {
 		"autoname": "jk_sync.sync.events.autoname_with_branch",
+		"before_validate": "jk_sync.sync.validators.validate_pos_single_warehouse_on_bypass_submit",
+		"validate": "jk_sync.sync.validators.validate_pos_single_warehouse",
+		"before_submit": "jk_sync.sync.validators.validate_pos_single_warehouse",
 		"on_submit": "jk_sync.sync.events.on_pos_invoice_submit"
 	},
 	"POS Exchange": {
@@ -180,8 +203,18 @@ scheduler_events = {
 	"cron": {
 		"* * * * *": [
 			"jk_sync.sync.outbox.process_outbox",
-			"jk_sync.sync.master_data.poll_master_data"
-		]
+			"jk_sync.sync.outbox.scheduled_poll_status_feedback",
+			"jk_sync.sync.master_data.poll_master_data",
+			"jk_sync.sync.stage2_worker.scheduled_stage2_fallback",
+			"jk_sync.sync.stage3_worker.scheduled_stage3_fallback",
+			"jk_sync.sync.heartbeat.collect_monitoring_snapshot",
+		],
+		"*/5 * * * *": [
+			"jk_sync.sync.monitoring.scheduled_health_check",
+		],
+		"0 * * * *": [
+			"jk_sync.sync.retention.scheduled_retention_cleanup",
+		],
 	}
 }
 # 		"on_update": "method",
