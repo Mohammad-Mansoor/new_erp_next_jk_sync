@@ -23,7 +23,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 import frappe
-from frappe.utils import cint, now_datetime
+from frappe.utils import cint, convert_utc_to_system_timezone, now_datetime
 
 from jk_sync.sync.runtime_locks import redact_sensitive_text
 
@@ -35,8 +35,11 @@ DEFAULT_HEARTBEAT_TIMEOUT_SECONDS = 180
 DEFAULT_STALE_WARNING_SECONDS = 60
 DEFAULT_LONG_JOB_THRESHOLD_SECONDS = 120
 DEFAULT_QUEUE_STALL_AGE_SECONDS = 120
+DEFAULT_CRON_MIN_TIMEOUT_SECONDS = 150
+DEFAULT_DEAD_WORKER_PRUNE_SECONDS = 900
+CRON_WORKER_TYPES = frozenset({"OUTBOX_SENDER", "STATUS_POLLER", "STAGE2_FALLBACK", "STAGE3_FALLBACK"})
 
-_PROCESS_STARTED_AT = datetime.utcnow().replace(microsecond=0)
+_PROCESS_STARTED_UTC = datetime.utcnow().replace(microsecond=0)
 _INMEM_STATS_LOCK = threading.Lock()
 _INMEM_WORKER_STATS: dict[str, dict[str, Any]] = {}
 
@@ -53,14 +56,73 @@ def _now_dt() -> datetime:
 	return datetime.utcnow().replace(microsecond=0)
 
 
+def _utc_to_site_dt(val: Any) -> datetime | None:
+	"""Convert a UTC datetime/ISO string (such as RQ worker heartbeats) into naive site-timezone datetime."""
+	if val is None or val == "":
+		return None
+	dt_utc: datetime | None = None
+	if isinstance(val, datetime):
+		dt_utc = val
+	elif isinstance(val, str) and val.strip():
+		try:
+			dt_utc = datetime.fromisoformat(val.strip().replace("Z", "+00:00").replace(" ", "T"))
+		except Exception:
+			return None
+	if dt_utc is None:
+		return None
+	try:
+		converted = convert_utc_to_system_timezone(dt_utc)
+		return converted.replace(tzinfo=None, microsecond=0)
+	except Exception:
+		return dt_utc.replace(tzinfo=None, microsecond=0)
+
+
+def _get_process_started_at() -> datetime:
+	return _utc_to_site_dt(_PROCESS_STARTED_UTC) or _PROCESS_STARTED_UTC
+
+
+def resolve_rq_worker_heartbeat_id(
+	worker_type: str,
+	queue_name: str,
+	*,
+	explicit_worker_id: str | None = None,
+) -> str:
+	"""Return a stable heartbeat worker_id across RQ forked child PIDs and cron runs."""
+	if explicit_worker_id:
+		return str(explicit_worker_id)
+
+	node = socket.gethostname() or "localhost"
+	try:
+		from rq import get_current_job
+
+		cur_job = get_current_job()
+		if cur_job is not None:
+			from frappe.utils.background_jobs import get_workers
+
+			my_pids = {os.getpid(), os.getppid()}
+			for rw in get_workers() or []:
+				rw_pid = cint(getattr(rw, "pid", 0))
+				if rw_pid and rw_pid in my_pids:
+					return f"rq:{getattr(rw, 'name', 'unknown')}"
+	except Exception:
+		pass
+
+	return f"{node}:{queue_name}:{worker_type}"
+
+
 def _coerce_dt(val: Any) -> datetime | None:
 	if val is None:
 		return None
 	if isinstance(val, datetime):
-		return val.replace(tzinfo=None, microsecond=0)
+		if val.tzinfo is not None:
+			return _utc_to_site_dt(val)
+		return val.replace(microsecond=0)
 	if isinstance(val, str) and val.strip():
+		text = val.strip()
+		if text.endswith("Z") or ("+" in text[10:]):
+			return _utc_to_site_dt(text)
 		try:
-			return datetime.fromisoformat(val.strip().replace(" ", "T")).replace(tzinfo=None, microsecond=0)
+			return datetime.fromisoformat(text.replace(" ", "T")).replace(tzinfo=None, microsecond=0)
 		except Exception:
 			return None
 	return None
@@ -320,7 +382,7 @@ def emit_worker_heartbeat(
 		"pid": resolved_pid,
 		"role": role,
 		"state": state,
-		"started_at": _iso(started_at or _PROCESS_STARTED_AT),
+		"started_at": _iso(started_at or _get_process_started_at()),
 		"last_heartbeat_at": _iso(now_ts),
 		"current_job_id": current_job_id,
 		"current_event_id": current_event_id,
@@ -358,7 +420,11 @@ class WorkerHeartbeatSession:
 	) -> None:
 		node = socket.gethostname() or "localhost"
 		pid = os.getpid()
-		self.worker_id = worker_id or f"{node}:{queue_name}:{worker_type}:{pid}"
+		self.worker_id = resolve_rq_worker_heartbeat_id(
+			worker_type,
+			queue_name,
+			explicit_worker_id=worker_id,
+		)
 		self.worker_type = worker_type
 		self.queue_name = queue_name
 		self.role = role
@@ -661,12 +727,12 @@ def _read_live_rq_workers() -> tuple[list[dict[str, Any]], bool]:
 					"queues": qnames,
 					"node_name": str(getattr(w, "hostname", None) or socket.gethostname()),
 					"pid": cint(getattr(w, "pid", 0)) or None,
-					"started_at": _iso(getattr(w, "birth_date", None)),
-					"last_heartbeat_at": _iso(getattr(w, "last_heartbeat", None)) or _iso(_now_dt()),
+					"started_at": _iso(_utc_to_site_dt(getattr(w, "birth_date", None))),
+					"last_heartbeat_at": _iso(_utc_to_site_dt(getattr(w, "last_heartbeat", None))) or _iso(_now_dt()),
 					"state": state_norm,
 					"current_job_id": cur_job_id,
 					"current_event_id": None,
-					"current_job_started_at": _iso(cur_job_started),
+					"current_job_started_at": _iso(_utc_to_site_dt(cur_job_started)),
 					"last_completed_job": None,
 					"last_completed_at": None,
 					"success_count": cint(getattr(w, "successful_job_count", 0)),
@@ -811,18 +877,20 @@ def inspect_worker_health(
 		r_queues = set(rw.get("queues") or [])
 		if not (r_queues & allowed_rq_queues):
 			continue
-		# Avoid duplicating if a jk_sync worker session for same pid+queue is already present
-		pid_val = rw.get("pid")
-		matched_wid = None
-		if pid_val is not None:
-			for wid, ex in merged.items():
-				if ex.get("pid") == pid_val and ex.get("queue_name") in r_queues:
-					matched_wid = wid
-					break
+		# Match by exact rq:<name> worker_id first, then fallback to same pid+queue
+		matched_wid = rw["worker_id"] if rw["worker_id"] in merged else None
+		if matched_wid is None:
+			pid_val = rw.get("pid")
+			if pid_val is not None:
+				for wid, ex in merged.items():
+					if ex.get("pid") == pid_val and ex.get("queue_name") in r_queues:
+						matched_wid = wid
+						break
 		if matched_wid:
 			ex = merged[matched_wid]
 			# Preserve live RQ state/job/heartbeat if newer
 			ex["rq_worker_name"] = rw["rq_worker_name"]
+			ex["pid"] = rw.get("pid") or ex.get("pid")
 			ex["success_count"] = max(int(ex.get("success_count") or 0), int(rw.get("success_count") or 0))
 			ex["failure_count"] = max(int(ex.get("failure_count") or 0), int(rw.get("failure_count") or 0))
 			if rw.get("state") == "BUSY" and ex.get("state") != "BUSY":
@@ -866,8 +934,11 @@ def inspect_worker_health(
 			else None
 		)
 
-		is_offline = hb_age is None or hb_age > timeout_s
-		is_stale = (not is_offline) and (hb_age is not None and hb_age > stale_s)
+		wtype = str(raw.get("worker_type") or "").upper()
+		w_timeout_s = max(timeout_s, DEFAULT_CRON_MIN_TIMEOUT_SECONDS) if wtype in CRON_WORKER_TYPES else timeout_s
+		w_stale_s = max(stale_s, 90) if wtype in CRON_WORKER_TYPES else stale_s
+		is_offline = hb_age is None or hb_age > w_timeout_s
+		is_stale = (not is_offline) and (hb_age is not None and hb_age > w_stale_s)
 		redis_reachable = bool(raw.get("redis_ok", True)) and infra["redis_ok"]
 		db_reachable = bool(raw.get("db_ok", True)) and infra["db_ok"]
 		is_stuck_job = job_dur_s is not None and job_dur_s > long_job_s
@@ -988,6 +1059,78 @@ def inspect_worker_health(
 	}
 
 
+def prune_stale_worker_heartbeats(
+	*,
+	max_age_seconds: int | None = None,
+	live_worker_ids: set[str] | None = None,
+	now_dt: datetime | None = None,
+) -> int:
+	"""Prune expired legacy/ephemeral and long-dead worker rows without touching active workers."""
+	try:
+		if not frappe.db.sql(
+			"SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'jk_sync_worker_heartbeat'"
+		):
+			return 0
+	except Exception:
+		return 0
+
+	ref_now = _coerce_dt(now_dt) or _now_dt()
+	thresholds = get_monitoring_thresholds()
+	timeout_s = thresholds["heartbeat_timeout_seconds"]
+	ephemeral_cutoff = ref_now - timedelta(seconds=timeout_s)
+	dead_age_s = int(max_age_seconds) if max_age_seconds is not None else max(DEFAULT_DEAD_WORKER_PRUNE_SECONDS, timeout_s * 4)
+	dead_cutoff = ref_now - timedelta(seconds=dead_age_s)
+
+	active_ids = set(live_worker_ids or ())
+	if not active_ids:
+		try:
+			rws, ok = _read_live_rq_workers()
+			if ok:
+				active_ids = {str(rw["worker_id"]) for rw in rws if rw.get("worker_id")}
+		except Exception:
+			pass
+
+	rows = frappe.db.sql(
+		f"""
+		SELECT `worker_id`
+		FROM {HEARTBEAT_TABLE}
+		WHERE (
+			(
+				`worker_id` LIKE 's2sched-%%'
+				OR `worker_id` LIKE 's3sched-%%'
+				OR `worker_id` LIKE 'sched-%%'
+				OR `worker_id` LIKE 'status-%%'
+				OR (`worker_type` IN ('STAGE2_RQ', 'STAGE3_RQ') AND `worker_id` NOT LIKE 'rq:%%')
+			)
+			AND `last_heartbeat_at` < %s
+		)
+		OR `last_heartbeat_at` < %s
+		LIMIT 500
+		""",
+		(ephemeral_cutoff, dead_cutoff),
+	)
+	to_delete = [str(r[0]) for r in rows if str(r[0]) not in active_ids]
+	if not to_delete:
+		return 0
+
+	try:
+		frappe.db.sql(
+			f"DELETE FROM {HEARTBEAT_TABLE} WHERE `worker_id` IN %s",
+			(tuple(to_delete),),
+		)
+		frappe.db.commit()
+	except Exception:
+		try:
+			frappe.db.rollback()
+		except Exception:
+			pass
+		return 0
+
+	for wid in to_delete:
+		_delete_redis_heartbeat(wid)
+	return len(to_delete)
+
+
 def collect_monitoring_snapshot(*, now_dt: datetime | None = None) -> dict[str, Any]:
 	"""Periodic minute snapshot persisting live RQ heartbeats & backlog gauges for historical charts."""
 	ref_now = _coerce_dt(now_dt) or _now_dt()
@@ -1009,10 +1152,12 @@ def collect_monitoring_snapshot(*, now_dt: datetime | None = None) -> dict[str, 
 		else {"default", "short", "long"}
 	)
 	online_workers = 0
+	live_ids: set[str] = set()
 	for rw in rq_workers:
 		if not (set(rw.get("queues") or []) & allowed):
 			continue
 		online_workers += 1
+		live_ids.add(str(rw["worker_id"]))
 		emit_worker_heartbeat(
 			worker_id=rw["worker_id"],
 			worker_type=rw["worker_type"],
@@ -1031,6 +1176,8 @@ def collect_monitoring_snapshot(*, now_dt: datetime | None = None) -> dict[str, 
 			db_ok=True,
 			persist_db=True,
 		)
+
+	prune_stale_worker_heartbeats(live_worker_ids=live_ids, now_dt=ref_now)
 
 	# 2. Sample backlog gauges into 1-minute bucket
 	outbox_pending = 0

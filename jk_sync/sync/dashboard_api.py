@@ -655,7 +655,7 @@ def get_cloud_dashboard_data(filters: str | dict[str, Any] | None = None) -> dic
 	try:
 		for c in frappe.db.sql("SELECT `branch_id`, `last_seq`, `min_retained_seq` FROM `jk_sync_branch_cursor`", as_dict=True):
 			cursors[c["branch_id"]] = c
-		for m in frappe.db.sql("SELECT `branch_id`, `branch_name`, `is_active` FROM `tabCloud Branch Master`", as_dict=True):
+		for m in frappe.db.sql("SELECT `branch_id`, `branch_id` AS `branch_name`, `is_active` FROM `tabCloud Branch Master`", as_dict=True):
 			branch_meta[m["branch_id"]] = m
 	except Exception:
 		pass
