@@ -57,6 +57,7 @@ frappe.pages['jk-cloud-sync-monitor'].on_page_load = function (wrapper) {
 	page.set_primary_action(__('Refresh'), () => loadData(), 'refresh');
 	page.add_inner_button(__('Branch Sync Inbox'), () => frappe.set_route('List', 'Branch Sync Inbox'));
 	page.add_inner_button(__('Cloud Master Monitor'), () => frappe.set_route('jk-cloud-master-monitor'));
+	page.add_inner_button(__('Hardware Monitor'), () => frappe.set_route('jk-server-hardware-monitor'));
 	page.add_inner_button(__('Auto-Refresh: ON'), function () {
 		state.autoRefresh = !state.autoRefresh;
 		$(this).text(state.autoRefresh ? __('Auto-Refresh: ON') : __('Auto-Refresh: OFF'));
