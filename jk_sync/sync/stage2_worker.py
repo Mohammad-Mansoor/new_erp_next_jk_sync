@@ -1898,7 +1898,7 @@ def scheduled_stage2_fallback() -> dict[str, Any]:
 			worker_type="STAGE2_FALLBACK",
 			queue_name="scheduled_stage2_fallback",
 			role="CLOUD",
-			worker_id=owner_id,
+			worker_id=None,
 			job_id="stage2-fallback",
 			persist_db=True,
 		) as hb:

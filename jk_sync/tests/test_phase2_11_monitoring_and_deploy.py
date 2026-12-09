@@ -679,3 +679,135 @@ class TestPhase211MonitoringAndDeploy(FrappeTestCase):
 		record_metric_bucket(role="CLOUD", branch_id=rec_id, event_type="POS_INVOICE", processed=1, bucket_dt=old_ts)
 		pruned = prune_metrics_buckets(retention_days=7)
 		self.assertGreaterEqual(pruned["pruned"], 1)
+
+	def test_rq_utc_heartbeats_converted_to_non_utc_site_timezone(self):
+		# Simulate Cloud site running in Asia/Tehran (+04:30) while RQ records UTC naive datetimes
+		now_utc = datetime.utcnow().replace(microsecond=0)
+
+		class _FakeQueue:
+			name = "rq:queue:jk_sync_stage2"
+
+		class _FakeRQWorker:
+			name = f"rqfake-{self.tag}"
+			queues = [_FakeQueue()]
+			hostname = "srv-test"
+			pid = 99901
+			birth_date = now_utc - timedelta(hours=2)
+			last_heartbeat = now_utc - timedelta(seconds=5)
+			successful_job_count = 42
+			failed_job_count = 0
+
+			def get_state(self):
+				return "idle"
+
+			def get_current_job(self):
+				return None
+
+		orig_tz = frappe.db.get_single_value("System Settings", "time_zone")
+		try:
+			frappe.db.set_single_value("System Settings", "time_zone", "Asia/Tehran", update_modified=False)
+			frappe.db.commit()
+			# Clear system settings cache so get_system_timezone() picks up Asia/Tehran
+			if hasattr(frappe.local, "system_settings"):
+				delattr(frappe.local, "system_settings")
+			frappe.cache.delete_value("system_settings")
+
+			site_now = hb_mod._now_dt()
+			with patch("frappe.utils.background_jobs.get_workers", return_value=[_FakeRQWorker()]):
+				health = inspect_worker_health("CLOUD", now_dt=site_now)
+
+			w = next((x for x in health["workers"] if x["worker_id"] == f"rq:rqfake-{self.tag}"), None)
+			self.assertIsNotNone(w)
+			self.assertLessEqual(w["heartbeat_age_seconds"], 15)
+			self.assertEqual(w["online_status"], "ONLINE")
+			self.assertEqual(w["health_status"], "HEALTHY")
+			self.assertEqual(w["activity_status"], "IDLE")
+		finally:
+			frappe.db.set_single_value("System Settings", "time_zone", orig_tz, update_modified=False)
+			frappe.db.commit()
+			if hasattr(frappe.local, "system_settings"):
+				delattr(frappe.local, "system_settings")
+			frappe.cache.delete_value("system_settings")
+
+	def test_ephemeral_worker_ids_stabilized_and_stale_rows_pruned(self):
+		self._set_cfg(heartbeat_timeout_seconds=45)
+		t0 = now_datetime()
+
+		# 1. Mock running inside an RQ forked job whose parent PID matches the live RQ worker
+		class _FakeWorker:
+			name = f"parent-rq-{self.tag}"
+			pid = os.getppid()
+
+		with patch("rq.get_current_job", return_value=object()), patch(
+			"frappe.utils.background_jobs.get_workers", return_value=[_FakeWorker()]
+		):
+			resolved = hb_mod.resolve_rq_worker_heartbeat_id("STAGE2_RQ", "jk_sync_stage2")
+			self.assertEqual(resolved, f"rq:parent-rq-{self.tag}")
+
+		# Outside RQ, ID must be stable without appending child PID
+		with patch("rq.get_current_job", return_value=None):
+			stable = hb_mod.resolve_rq_worker_heartbeat_id("STAGE2_FALLBACK", "scheduled_stage2_fallback")
+			self.assertTrue(stable.endswith(":scheduled_stage2_fallback:STAGE2_FALLBACK"))
+
+		# 2. Seed ephemeral legacy rows + dead row + recent real worker row -> prune removes only expired ephemeral/dead
+		eph_1 = f"s2sched-{self.tag}"
+		eph_2 = f"srv-test:jk_sync_stage3:STAGE3_RQ:99887"
+		recent_real = f"w-recent-{self.tag}"
+		self._created_worker_ids.extend([eph_1, eph_2, recent_real])
+
+		emit_worker_heartbeat(worker_id=eph_1, worker_type="STAGE2_FALLBACK", queue_name="scheduled_stage2_fallback", role="CLOUD", state="IDLE", last_heartbeat_at=t0 - timedelta(seconds=120), persist_db=True)
+		emit_worker_heartbeat(worker_id=eph_2, worker_type="STAGE3_RQ", queue_name="jk_sync_stage3", role="CLOUD", state="IDLE", last_heartbeat_at=t0 - timedelta(seconds=120), persist_db=True)
+		emit_worker_heartbeat(worker_id=recent_real, worker_type="STAGE3_WORKER", queue_name="jk_sync_stage3", role="CLOUD", state="IDLE", last_heartbeat_at=t0 - timedelta(seconds=90), persist_db=True)
+
+		pruned = hb_mod.prune_stale_worker_heartbeats(now_dt=t0)
+		self.assertGreaterEqual(pruned, 2)
+		remaining = {
+			r[0]
+			for r in frappe.db.sql(
+				"SELECT `worker_id` FROM `jk_sync_worker_heartbeat` WHERE `worker_id` IN %s",
+				((eph_1, eph_2, recent_real),),
+			)
+		}
+		self.assertNotIn(eph_1, remaining)
+		self.assertNotIn(eph_2, remaining)
+		self.assertIn(recent_real, remaining)
+
+	def test_cron_worker_grace_between_60s_ticks(self):
+		self._set_cfg(heartbeat_timeout_seconds=45)
+		wid = f"w-cron-{self.tag}"
+		self._created_worker_ids.append(wid)
+		t0 = now_datetime()
+		emit_worker_heartbeat(
+			worker_id=wid,
+			worker_type="STAGE2_FALLBACK",
+			queue_name="scheduled_stage2_fallback",
+			role="CLOUD",
+			state="IDLE",
+			last_heartbeat_at=t0 - timedelta(seconds=55),
+			persist_db=True,
+		)
+		health = inspect_worker_health("CLOUD", now_dt=t0)
+		w = next(x for x in health["workers"] if x["worker_id"] == wid)
+		self.assertEqual(w["online_status"], "ONLINE")
+		self.assertEqual(w["health_status"], "HEALTHY")
+
+	def test_cloud_dashboard_per_branch_includes_cloud_branch_master(self):
+		self._set_cfg(is_cloud=1, sync_v2_enabled=1)
+		bid = f"BR_CBM_{self.tag}"
+		doc = frappe.get_doc(
+			{
+				"doctype": "Cloud Branch Master",
+				"branch_id": bid,
+				"api_key": f"key-{self.tag}",
+				"api_secret": f"sec-{self.tag}",
+				"is_active": 1,
+			}
+		).insert(ignore_permissions=True)
+		frappe.db.commit()
+		self._created_branches.append(doc.branch_id)
+
+		dash = get_cloud_dashboard_data({"time_range": "24h"})
+		found = next((b for b in dash["per_branch"] if b["branch_id"] == bid), None)
+		self.assertIsNotNone(found)
+		self.assertEqual(found["is_active"], 1)
+

@@ -234,7 +234,7 @@ frappe.pages['jk-cloud-sync-monitor'].on_page_load = function (wrapper) {
 							<td class="jk-mono">${esc(w.worker_name || w.worker_id)}</td>
 							<td>${esc(w.queue_name)}</td>
 							<td>${esc(w.node_name)} / ${esc(w.pid || '—')}</td>
-							<td><span class="${pillClass(w.online_status)}">${esc(w.online_status)}</span> <span class="${pillClass(w.health_status)}">${esc(w.health_status)}</span> <span class="${pillClass(w.activity_status)}">${esc(w.activity_status)}</span></td>
+							<td><span class="${pillClass(w.online_status)}">${esc(w.online_status)}</span> <span class="${pillClass(w.health_status)}">${esc(w.health_status)}</span>${w.activity_status && w.activity_status !== w.online_status ? ` <span class="${pillClass(w.activity_status)}">${esc(w.activity_status)}</span>` : ''}</td>
 							<td>${esc(w.last_heartbeat_at || '—')} (${fmtDur(w.heartbeat_age_seconds)})</td>
 							<td>${fmtDur(w.uptime_seconds)}</td>
 							<td class="jk-mono">${esc(w.current_event_id || w.current_job_id || '—')} ${w.current_job_duration_seconds != null ? '(' + fmtDur(w.current_job_duration_seconds) + ')' : ''}</td>

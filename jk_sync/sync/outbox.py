@@ -2017,7 +2017,7 @@ def run_outbox_v2_pass(
 		worker_type="OUTBOX_SENDER",
 		queue_name="scheduled_outbox",
 		role="BRANCH",
-		worker_id=resolved_worker,
+		worker_id=None,
 		job_id="outbox-pass",
 		persist_db=True,
 	) as hb:
@@ -2526,7 +2526,7 @@ def scheduled_poll_status_feedback() -> dict[str, Any] | None:
 			worker_type="STATUS_POLLER",
 			queue_name="scheduled_status_poll",
 			role="BRANCH",
-			worker_id=owner_id,
+			worker_id=None,
 			job_id="status-poll",
 			persist_db=True,
 		) as hb:
