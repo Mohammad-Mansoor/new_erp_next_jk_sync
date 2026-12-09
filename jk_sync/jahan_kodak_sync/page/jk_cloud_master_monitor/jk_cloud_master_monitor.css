@@ -1,0 +1,28 @@
+.jk-sync-dash { padding: 12px 4px 28px; }
+.jk-health-banner {
+	display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+	gap: 12px; padding: 14px 18px; border-radius: 8px;
+	border: 1px solid var(--border-color); background: var(--card-bg); margin-bottom: 14px;
+}
+.jk-health-banner.status-HEALTHY { border-left: 5px solid #2e7d32; }
+.jk-health-banner.status-DEGRADED { border-left: 5px solid #ed6c02; }
+.jk-health-banner.status-CRITICAL { border-left: 5px solid #d32f2f; }
+.jk-health-banner.status-UNKNOWN { border-left: 5px solid #757575; }
+.jk-pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.5; }
+.jk-pill-green { background: #e8f5e9; color: #1b5e20; }
+.jk-pill-yellow { background: #fff3e0; color: #e65100; }
+.jk-pill-red { background: #ffebee; color: #b71c1c; }
+.jk-pill-blue { background: #e3f2fd; color: #0d47a1; }
+.jk-pill-grey { background: #eceff1; color: #455a64; }
+.jk-kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-bottom: 16px; }
+.jk-kpi-card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 8px; padding: 12px 14px; }
+.jk-kpi-label { font-size: 11px; text-transform: uppercase; color: var(--text-muted); margin-bottom: 4px; font-weight: 600; }
+.jk-kpi-value { font-size: 22px; font-weight: 700; line-height: 1.2; }
+.jk-kpi-sub { font-size: 11px; color: var(--text-muted); margin-top: 4px; }
+.jk-filters-bar { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; padding: 12px; background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 8px; margin-bottom: 14px; }
+.jk-section-card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; margin-bottom: 16px; }
+.jk-section-title { font-size: 14px; font-weight: 600; margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; }
+.jk-table-wrap { overflow-x: auto; }
+.jk-table-wrap table { width: 100%; font-size: 12px; margin-bottom: 0; }
+.jk-pager { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; font-size: 12px; }
+.jk-mono { font-family: var(--font-stack-monospace, monospace); font-size: 11px; }

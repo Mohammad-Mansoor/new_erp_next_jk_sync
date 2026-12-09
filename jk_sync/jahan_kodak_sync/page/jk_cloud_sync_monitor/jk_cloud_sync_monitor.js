@@ -56,6 +56,7 @@ frappe.pages['jk-cloud-sync-monitor'].on_page_load = function (wrapper) {
 
 	page.set_primary_action(__('Refresh'), () => loadData(), 'refresh');
 	page.add_inner_button(__('Branch Sync Inbox'), () => frappe.set_route('List', 'Branch Sync Inbox'));
+	page.add_inner_button(__('Cloud Master Monitor'), () => frappe.set_route('jk-cloud-master-monitor'));
 	page.add_inner_button(__('Auto-Refresh: ON'), function () {
 		state.autoRefresh = !state.autoRefresh;
 		$(this).text(state.autoRefresh ? __('Auto-Refresh: ON') : __('Auto-Refresh: OFF'));
@@ -123,7 +124,7 @@ frappe.pages['jk-cloud-sync-monitor'].on_page_load = function (wrapper) {
 		const drift = infra.supervisor_drift || {};
 		const redisBadge = `<span class="${pillClass(infra.redis_ok ? 'OK' : 'ERROR')}">Redis: ${infra.redis_ok ? 'OK (' + (infra.redis_latency_ms || 0) + 'ms)' : 'DOWN'}</span>`;
 		const dbBadge = `<span class="${pillClass(infra.db_ok ? 'OK' : 'ERROR')}">MariaDB: ${infra.db_ok ? 'OK (' + (infra.db_latency_ms || 0) + 'ms)' : 'DOWN'}</span>`;
-		const cfgBadge = `<span class="${pillClass(drift.in_sync ? 'OK' : 'DEGRADED')}">Worker Config: ${drift.in_sync ? 'In Sync' : 'Drift'}</span>`;
+		const cfgBadge = `<span class="${pillClass(drift.in_sync || drift.supervisor_conf_present === false ? 'OK' : 'DEGRADED')}">Worker Config: ${drift.supervisor_conf_present === false ? 'Local (No Supervisor)' : (drift.in_sync ? 'In Sync' : 'Drift')}</span>`;
 		const v2Badge = `<span class="${pillClass(data.sync_v2_enabled ? 'OK' : 'UNKNOWN')}">Sync V2: ${data.sync_v2_enabled ? 'Enabled' : 'Disabled'}</span>`;
 
 		$banner.html(`

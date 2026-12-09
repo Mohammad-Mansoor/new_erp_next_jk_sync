@@ -900,9 +900,9 @@ def get_branch_dashboard_data(filters: str | dict[str, Any] | None = None) -> di
 	last_cursor = str(cfg.get("last_status_cursor") or "0")
 
 	try:
-		from frappe.utils.scheduler import is_scheduler_enabled
+		from frappe.utils.scheduler import is_scheduler_inactive
 
-		scheduler_enabled = bool(is_scheduler_enabled())
+		scheduler_enabled = not bool(is_scheduler_inactive())
 	except Exception:
 		scheduler_enabled = False
 

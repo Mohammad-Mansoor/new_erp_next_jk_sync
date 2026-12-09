@@ -811,3 +811,38 @@ class TestPhase211MonitoringAndDeploy(FrappeTestCase):
 		self.assertIsNotNone(found)
 		self.assertEqual(found["is_active"], 1)
 
+	def test_branch_scheduler_flag_absent_supervisor_and_distinct_cron_ids(self):
+		self._set_cfg(is_cloud=0, sync_v2_enabled=1)
+
+		# 1. Verify scheduler_enabled matches Frappe is_scheduler_inactive() accurately
+		with patch("frappe.utils.scheduler.is_scheduler_inactive", return_value=False):
+			dash_on = get_branch_dashboard_data({"time_range": "1h"})
+			self.assertTrue(dash_on["infrastructure"]["scheduler_enabled"])
+		with patch("frappe.utils.scheduler.is_scheduler_inactive", return_value=True):
+			dash_off = get_branch_dashboard_data({"time_range": "1h"})
+			self.assertFalse(dash_off["infrastructure"]["scheduler_enabled"])
+
+		# 2. Verify check_supervisor_drift reports in_sync=True when supervisor.conf does not exist
+		with tempfile.TemporaryDirectory() as tmp:
+			missing_sup = os.path.join(tmp, "nonexistent_supervisor.conf")
+			drift = check_supervisor_drift(supervisor_conf_path=missing_sup, force_role="BRANCH")
+			self.assertFalse(drift["supervisor_conf_present"])
+			self.assertFalse(drift["supervisor_sync_required"])
+			self.assertTrue(drift["in_sync"])
+
+		# 3. Verify OUTBOX_SENDER and STATUS_POLLER stay distinct even when executed inside same shared RQ worker
+		class _SharedWorker:
+			name = f"shared-short-{self.tag}"
+			pid = os.getppid()
+
+		with patch("rq.get_current_job", return_value=object()), patch(
+			"frappe.utils.background_jobs.get_workers", return_value=[_SharedWorker()]
+		):
+			out_id = hb_mod.resolve_rq_worker_heartbeat_id("OUTBOX_SENDER", "scheduled_outbox")
+			poll_id = hb_mod.resolve_rq_worker_heartbeat_id("STATUS_POLLER", "scheduled_status_poll")
+			s2_id = hb_mod.resolve_rq_worker_heartbeat_id("STAGE2_RQ", "jk_sync_stage2")
+		self.assertNotEqual(out_id, poll_id)
+		self.assertTrue(out_id.endswith(":scheduled_outbox:OUTBOX_SENDER"))
+		self.assertTrue(poll_id.endswith(":scheduled_status_poll:STATUS_POLLER"))
+		self.assertEqual(s2_id, f"rq:shared-short-{self.tag}")
+

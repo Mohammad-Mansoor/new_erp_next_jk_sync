@@ -54,6 +54,7 @@ frappe.pages['jk-branch-sync-monitor'].on_page_load = function (wrapper) {
 
 	page.set_primary_action(__('Refresh'), () => loadData(), 'refresh');
 	page.add_inner_button(__('Branch Sync Outbox'), () => frappe.set_route('List', 'Branch Sync Outbox'));
+	page.add_inner_button(__('Branch Master Monitor'), () => frappe.set_route('jk-branch-master-monitor'));
 	page.add_inner_button(__('Auto-Refresh: ON'), function () {
 		state.autoRefresh = !state.autoRefresh;
 		$(this).text(state.autoRefresh ? __('Auto-Refresh: ON') : __('Auto-Refresh: OFF'));
@@ -129,7 +130,7 @@ frappe.pages['jk-branch-sync-monitor'].on_page_load = function (wrapper) {
 			`<span class="${pillClass(infra.db_ok ? 'OK' : 'ERROR')}">MariaDB: ${infra.db_ok ? 'OK (' + (infra.db_latency_ms || 0) + 'ms)' : 'DOWN'}</span>`,
 			`<span class="${pillClass(os.online_status)}">Outbox Sender: ${esc(os.status)}</span>`,
 			`<span class="${pillClass(sp.online_status)}">Status Poller: ${esc(sp.status)} (Cursor #${esc(sp.last_cursor)})</span>`,
-			`<span class="${pillClass(drift.in_sync ? 'OK' : 'DEGRADED')}">Worker Config: ${drift.in_sync ? 'In Sync' : 'Drift'}</span>`,
+			`<span class="${pillClass(drift.in_sync || drift.supervisor_conf_present === false ? 'OK' : 'DEGRADED')}">Worker Config: ${drift.supervisor_conf_present === false ? 'Local (No Supervisor)' : (drift.in_sync ? 'In Sync' : 'Drift')}</span>`,
 		].join(' ');
 
 		$banner.html(`
