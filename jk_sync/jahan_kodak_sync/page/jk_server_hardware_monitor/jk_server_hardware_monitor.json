@@ -1,0 +1,20 @@
+{
+ "creation": "2026-12-10 00:55:00.000000",
+ "docstatus": 0,
+ "doctype": "Page",
+ "icon": "fa fa-server",
+ "idx": 5,
+ "modified": "2026-12-10 00:55:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jahan Kodak Sync",
+ "name": "jk-server-hardware-monitor",
+ "owner": "Administrator",
+ "page_name": "jk-server-hardware-monitor",
+ "roles": [
+  {
+   "role": "System Manager"
+  }
+ ],
+ "standard": "Yes",
+ "title": "Server Hardware & Peak Monitor"
+}

@@ -335,6 +335,41 @@ RAW_TABLE_DDLS: tuple[tuple[str, str], ...] = (
 		) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 		""",
 	),
+	(
+		"jk_sync_server_metrics",
+		"""
+		CREATE TABLE IF NOT EXISTS `jk_sync_server_metrics` (
+			`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			`sampled_at` DATETIME(6) NOT NULL,
+			`role` VARCHAR(16) NOT NULL,
+			`node_name` VARCHAR(140) NOT NULL,
+			`cpu_pct` DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+			`iowait_pct` DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+			`load_1m` DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+			`load_5m` DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+			`load_15m` DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+			`ram_total_mb` INT UNSIGNED NOT NULL DEFAULT 0,
+			`ram_used_mb` INT UNSIGNED NOT NULL DEFAULT 0,
+			`ram_pct` DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+			`swap_pct` DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+			`disk_total_gb` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+			`disk_used_gb` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+			`disk_pct` DECIMAL(6,2) NOT NULL DEFAULT 0.00,
+			`disk_read_kbps` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+			`disk_write_kbps` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+			`net_rx_kbps` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+			`net_tx_kbps` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+			`db_connections` INT UNSIGNED NOT NULL DEFAULT 0,
+			`db_threads_running` INT UNSIGNED NOT NULL DEFAULT 0,
+			`redis_used_mb` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+			`sync_events_per_min` INT UNSIGNED NOT NULL DEFAULT 0,
+			PRIMARY KEY (`id`),
+			KEY `idx_hw_time` (`sampled_at`),
+			KEY `idx_hw_role_time` (`role`, `sampled_at`),
+			KEY `idx_hw_node_time` (`node_name`, `sampled_at`)
+		) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+		""",
+	),
 )
 
 RAW_TABLE_NAMES: tuple[str, ...] = tuple(name for name, _ in RAW_TABLE_DDLS)

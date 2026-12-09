@@ -208,12 +208,14 @@ scheduler_events = {
 			"jk_sync.sync.stage2_worker.scheduled_stage2_fallback",
 			"jk_sync.sync.stage3_worker.scheduled_stage3_fallback",
 			"jk_sync.sync.heartbeat.collect_monitoring_snapshot",
+			"jk_sync.sync.hardware_monitor.collect_hardware_snapshot",
 		],
 		"*/5 * * * *": [
 			"jk_sync.sync.monitoring.scheduled_health_check",
 		],
 		"0 * * * *": [
 			"jk_sync.sync.retention.scheduled_retention_cleanup",
+			"jk_sync.sync.hardware_monitor.prune_old_hardware_metrics",
 		],
 	}
 }

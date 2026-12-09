@@ -55,6 +55,7 @@ frappe.pages['jk-branch-sync-monitor'].on_page_load = function (wrapper) {
 	page.set_primary_action(__('Refresh'), () => loadData(), 'refresh');
 	page.add_inner_button(__('Branch Sync Outbox'), () => frappe.set_route('List', 'Branch Sync Outbox'));
 	page.add_inner_button(__('Branch Master Monitor'), () => frappe.set_route('jk-branch-master-monitor'));
+	page.add_inner_button(__('Hardware Monitor'), () => frappe.set_route('jk-server-hardware-monitor'));
 	page.add_inner_button(__('Auto-Refresh: ON'), function () {
 		state.autoRefresh = !state.autoRefresh;
 		$(this).text(state.autoRefresh ? __('Auto-Refresh: ON') : __('Auto-Refresh: OFF'));
