@@ -1,0 +1,20 @@
+{
+ "creation": "2026-12-09 22:45:00.000000",
+ "docstatus": 0,
+ "doctype": "Page",
+ "icon": "fa fa-refresh",
+ "idx": 4,
+ "modified": "2026-12-09 22:45:00.000000",
+ "modified_by": "Administrator",
+ "module": "Jahan Kodak Sync",
+ "name": "jk-branch-master-monitor",
+ "owner": "Administrator",
+ "page_name": "jk-branch-master-monitor",
+ "roles": [
+  {
+   "role": "System Manager"
+  }
+ ],
+ "standard": "Yes",
+ "title": "Branch Master Sync Monitor"
+}

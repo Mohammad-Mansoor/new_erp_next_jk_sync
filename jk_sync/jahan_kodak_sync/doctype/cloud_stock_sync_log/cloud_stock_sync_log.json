@@ -12,7 +12,15 @@
         "qty_change",
         "reference_doctype",
         "reference_name",
-        "is_synced"
+        "sync_status",
+        "is_synced",
+        "company",
+        "section_break_ack",
+        "last_fetched_at",
+        "acknowledged_at",
+        "local_stock_entry",
+        "retry_count",
+        "branch_error"
     ],
     "fields": [
         {
@@ -58,6 +66,14 @@
             "label": "Reference Name"
         },
         {
+            "default": "PENDING",
+            "fieldname": "sync_status",
+            "fieldtype": "Select",
+            "in_list_view": 1,
+            "label": "Sync Status",
+            "options": "PENDING\nFETCHED\nACKNOWLEDGED\nFAILED"
+        },
+        {
             "default": "0",
             "fieldname": "is_synced",
             "fieldtype": "Check",
@@ -69,12 +85,43 @@
             "fieldtype": "Link",
             "label": "Company",
             "options": "Company"
+        },
+        {
+            "fieldname": "section_break_ack",
+            "fieldtype": "Section Break",
+            "label": "Branch Delivery & Acknowledgement"
+        },
+        {
+            "fieldname": "last_fetched_at",
+            "fieldtype": "Datetime",
+            "label": "Last Fetched At"
+        },
+        {
+            "fieldname": "acknowledged_at",
+            "fieldtype": "Datetime",
+            "label": "Acknowledged At"
+        },
+        {
+            "fieldname": "local_stock_entry",
+            "fieldtype": "Data",
+            "label": "Local Stock Entry"
+        },
+        {
+            "default": "0",
+            "fieldname": "retry_count",
+            "fieldtype": "Int",
+            "label": "Retry Count"
+        },
+        {
+            "fieldname": "branch_error",
+            "fieldtype": "Small Text",
+            "label": "Branch Error"
         }
     ],
     "grid_page_length": 50,
     "index_web_pages_for_search": 1,
     "links": [],
-    "modified": "2026-09-14 21:33:54.999396",
+    "modified": "2026-12-09 22:40:00.000000",
     "modified_by": "Administrator",
     "module": "Jahan Kodak Sync",
     "name": "Cloud Stock Sync Log",

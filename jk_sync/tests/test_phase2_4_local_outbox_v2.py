@@ -1248,3 +1248,53 @@ class TestPhase24LocalOutboxV2(FrappeTestCase):
 		for did in deferred_ids:
 			self.assertEqual(frappe.db.get_value("Branch Sync Outbox", did, "status"), "RETRY_SEND")
 
+	def test_23_gzip_passes_real_frappe_make_form_dict_and_api_handle(self) -> None:
+		"""Regression: gzipped Stage 1 batches must not trigger JSONDecodeError in frappe.app.make_form_dict()."""
+		from urllib.parse import urlparse
+		from werkzeug.test import EnvironBuilder
+		from werkzeug.wrappers import Request as WerkzeugRequest
+		import frappe.api as frappe_api
+		import frappe.app as frappe_app
+
+		eid = self._insert_v2("GZIP-MW")["event_id"]
+		captured: list[dict] = []
+
+		def _real_middleware_post(session_self, url, data=None, headers=None, timeout=None):
+			captured.append(dict(headers or {}))
+			parsed_url = urlparse(url)
+			builder = EnvironBuilder(
+				path=parsed_url.path,
+				method="POST",
+				data=data,
+				headers=headers,
+			)
+			req = WerkzeugRequest(builder.get_environ())
+			prev_req = getattr(frappe.local, "request", None)
+			prev_resp = getattr(frappe.local, "response", None)
+			prev_form = getattr(frappe.local, "form_dict", None)
+			frappe.local.request = req
+			frappe.local.response = frappe._dict({"http_status_code": 200})
+			try:
+				# Exercise the exact Frappe middleware function that crashed on gzip + application/json
+				frappe_app.make_form_dict(req)
+				with patch("jk_sync.sync.stage1.is_cloud_server", return_value=True):
+					resp_obj = frappe_api.handle(req)
+				body_json = json.loads(resp_obj.get_data(as_text=True))
+				return _MockHttpResponse(resp_obj.status_code, body_json)
+			finally:
+				frappe.local.request = prev_req
+				frappe.local.response = prev_resp or frappe._dict()
+				if prev_form is not None:
+					frappe.local.form_dict = prev_form
+
+		with patch("jk_sync.sync.outbox.get_sync_config_snapshot", return_value=self._branch_config(batch_size=10)):
+			with self._isolated_prefix_discovery():
+				with patch.object(requests.Session, "post", new=_real_middleware_post):
+					m = run_outbox_v2_pass(batch_size=10, use_gzip=True)
+
+		self.assertEqual(captured[0]["Content-Encoding"], "gzip")
+		self.assertEqual(captured[0]["Content-Type"], "application/octet-stream")
+		self.assertEqual(m["sent_awaiting"], 1)
+		self.assertEqual(frappe.db.get_value("Branch Sync Outbox", eid, "status"), "SENT_AWAITING_PROCESSING")
+		self.assertEqual(frappe.db.get_value("Branch Sync Inbox", eid, "status"), "RECEIVED")
+

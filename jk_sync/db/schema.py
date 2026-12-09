@@ -275,6 +275,66 @@ RAW_TABLE_DDLS: tuple[tuple[str, str], ...] = (
 		) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 		""",
 	),
+	(
+		"jk_sync_cloud_master_poll",
+		"""
+		CREATE TABLE IF NOT EXISTS `jk_sync_cloud_master_poll` (
+			`branch_id` VARCHAR(140) NOT NULL,
+			`last_poll_at` DATETIME(6) NOT NULL,
+			`branch_cursor_sent` VARCHAR(64) NULL,
+			`cloud_next_cursor` VARCHAR(64) NULL,
+			`master_records_sent` INT UNSIGNED NOT NULL DEFAULT 0,
+			`stock_deltas_sent` INT UNSIGNED NOT NULL DEFAULT 0,
+			`rename_logs_sent` INT UNSIGNED NOT NULL DEFAULT 0,
+			`has_more` TINYINT(1) NOT NULL DEFAULT 0,
+			`last_status` VARCHAR(24) NOT NULL DEFAULT 'SUCCESS',
+			`last_error` VARCHAR(500) NULL,
+			PRIMARY KEY (`branch_id`),
+			KEY `idx_cmp_poll` (`last_poll_at`)
+		) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+		""",
+	),
+	(
+		"jk_sync_master_apply_log",
+		"""
+		CREATE TABLE IF NOT EXISTS `jk_sync_master_apply_log` (
+			`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			`branch_id` VARCHAR(140) NOT NULL,
+			`batch_id` VARCHAR(64) NOT NULL,
+			`reference_doctype` VARCHAR(140) NOT NULL,
+			`reference_name` VARCHAR(140) NOT NULL,
+			`action` VARCHAR(24) NOT NULL,
+			`status` VARCHAR(16) NOT NULL,
+			`error_message` VARCHAR(1000) NULL,
+			`synced_at` DATETIME(6) NOT NULL,
+			PRIMARY KEY (`id`),
+			KEY `idx_mal_time` (`synced_at`),
+			KEY `idx_mal_dt_st` (`reference_doctype`, `status`, `synced_at`),
+			KEY `idx_mal_doc` (`reference_doctype`, `reference_name`)
+		) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+		""",
+	),
+	(
+		"jk_sync_master_poll_log",
+		"""
+		CREATE TABLE IF NOT EXISTS `jk_sync_master_poll_log` (
+			`id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+			`branch_id` VARCHAR(140) NOT NULL,
+			`polled_at` DATETIME(6) NOT NULL,
+			`cursor_before` VARCHAR(64) NULL,
+			`cursor_after` VARCHAR(64) NULL,
+			`master_count` INT UNSIGNED NOT NULL DEFAULT 0,
+			`stock_count` INT UNSIGNED NOT NULL DEFAULT 0,
+			`rename_count` INT UNSIGNED NOT NULL DEFAULT 0,
+			`error_count` INT UNSIGNED NOT NULL DEFAULT 0,
+			`duration_ms` INT UNSIGNED NOT NULL DEFAULT 0,
+			`status` VARCHAR(24) NOT NULL,
+			`error_message` VARCHAR(1000) NULL,
+			PRIMARY KEY (`id`),
+			KEY `idx_mpl_time` (`polled_at`)
+		) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+		""",
+	),
 )
 
 RAW_TABLE_NAMES: tuple[str, ...] = tuple(name for name, _ in RAW_TABLE_DDLS)
@@ -737,6 +797,25 @@ def ensure_inbox_branch_seq_uniqueness() -> None:
 		)
 
 
+def backfill_cloud_stock_sync_status() -> None:
+	"""Idempotently mark already-synced Cloud Stock Sync Log rows as ACKNOWLEDGED after column upgrade."""
+	try:
+		if not frappe.db.has_column("Cloud Stock Sync Log", "sync_status"):
+			return
+		pending_backfill = frappe.db.sql(
+			"SELECT 1 FROM `tabCloud Stock Sync Log` "
+			"WHERE `is_synced` = 1 AND (`sync_status` IS NULL OR `sync_status` = '' OR `sync_status` = 'PENDING') LIMIT 1"
+		)
+		if pending_backfill:
+			frappe.db.sql(
+				"UPDATE `tabCloud Stock Sync Log` "
+				"SET `sync_status` = 'ACKNOWLEDGED' "
+				"WHERE `is_synced` = 1 AND (`sync_status` IS NULL OR `sync_status` = '' OR `sync_status` = 'PENDING')"
+			)
+	except Exception:
+		pass
+
+
 def ensure_sync_v2_schema() -> None:
 	"""Idempotently ensure all Phase 1A database objects, indexes, custom fields, and seed rows.
 
@@ -751,3 +830,4 @@ def ensure_sync_v2_schema() -> None:
 	ensure_doctype_indexes()
 	ensure_pos_invoice_custom_field()
 	seed_sync_metadata_rows()
+	backfill_cloud_stock_sync_status()

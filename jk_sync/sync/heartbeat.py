@@ -37,7 +37,9 @@ DEFAULT_LONG_JOB_THRESHOLD_SECONDS = 120
 DEFAULT_QUEUE_STALL_AGE_SECONDS = 120
 DEFAULT_CRON_MIN_TIMEOUT_SECONDS = 150
 DEFAULT_DEAD_WORKER_PRUNE_SECONDS = 900
-CRON_WORKER_TYPES = frozenset({"OUTBOX_SENDER", "STATUS_POLLER", "STAGE2_FALLBACK", "STAGE3_FALLBACK"})
+CRON_WORKER_TYPES = frozenset(
+	{"OUTBOX_SENDER", "STATUS_POLLER", "MASTER_POLLER", "STAGE2_FALLBACK", "STAGE3_FALLBACK"}
+)
 
 _PROCESS_STARTED_UTC = datetime.utcnow().replace(microsecond=0)
 _INMEM_STATS_LOCK = threading.Lock()
@@ -92,6 +94,9 @@ def resolve_rq_worker_heartbeat_id(
 		return str(explicit_worker_id)
 
 	node = socket.gethostname() or "localhost"
+	if str(worker_type or "").upper() in CRON_WORKER_TYPES:
+		return f"{node}:{queue_name}:{worker_type}"
+
 	try:
 		from rq import get_current_job
 

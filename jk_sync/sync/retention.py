@@ -378,6 +378,51 @@ def prune_metrics_buckets(
 	}
 
 
+def prune_master_sync_logs(
+	*,
+	retention_days: int | None = None,
+	batch_size: int = DEFAULT_RETENTION_BATCH_SIZE,
+	max_batches: int = DEFAULT_MAX_BATCHES_PER_PASS,
+	now_dt: datetime | None = None,
+) -> dict[str, Any]:
+	"""Prune historical jk_sync_master_apply_log and jk_sync_master_poll_log rows older than retention_days."""
+	now = _coerce_dt(now_dt)
+	days = _resolve_retention_days(retention_days, "metrics_retention_days", 90)
+	cutoff = now - timedelta(days=days)
+	clamped_batch = max(1, min(5000, int(batch_size)))
+	clamped_max_batches = max(1, int(max_batches))
+	deleted_counts = {"apply_log": 0, "poll_log": 0}
+
+	for tbl, col, key in (
+		("jk_sync_master_apply_log", "synced_at", "apply_log"),
+		("jk_sync_master_poll_log", "polled_at", "poll_log"),
+	):
+		try:
+			if not frappe.db.sql(
+				"SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s",
+				(tbl,),
+			):
+				continue
+		except Exception:
+			continue
+
+		batches_run = 0
+		while batches_run < clamped_max_batches:
+			batches_run += 1
+			with strict_sync_transaction():
+				frappe.db.sql(
+					f"DELETE FROM `{tbl}` WHERE `{col}` < %s ORDER BY `id` ASC LIMIT {clamped_batch}",
+					(cutoff,),
+				)
+				cur = getattr(frappe.db, "_cursor", None)
+				deleted = int(cur.rowcount) if cur is not None and cur.rowcount is not None else 0
+			deleted_counts[key] += deleted
+			if deleted < clamped_batch:
+				break
+
+	return {"retention_days": days, "cutoff": cutoff.isoformat(sep=" "), **deleted_counts}
+
+
 def run_retention_cleanup(
 	*,
 	batch_size: int = DEFAULT_RETENTION_BATCH_SIZE,
@@ -396,6 +441,9 @@ def run_retention_cleanup(
 		"inbox_payloads": None,
 		"outbox_payloads": None,
 		"metrics_buckets": prune_metrics_buckets(
+			batch_size=batch_size, max_batches=max_batches, now_dt=now
+		),
+		"master_sync_logs": prune_master_sync_logs(
 			batch_size=batch_size, max_batches=max_batches, now_dt=now
 		),
 	}

@@ -199,7 +199,9 @@ def inspect_supervisor_drift(
 		return {
 			"supervisor_conf_present": False,
 			"supervisor_sync_required": False,
+			"in_sync": True,
 			"drift_reasons": [],
+			"drifts": [],
 			"detected_programs": [],
 		}
 

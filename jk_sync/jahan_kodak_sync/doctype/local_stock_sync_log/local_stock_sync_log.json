@@ -14,7 +14,14 @@
   "item_code",
   "warehouse",
   "qty_change",
-  "sequence_no"
+  "sequence_no",
+  "section_break_details",
+  "reference_doctype",
+  "reference_name",
+  "stock_entry",
+  "retry_count",
+  "last_attempt_at",
+  "error_message"
  ],
  "fields": [
   {
@@ -71,12 +78,49 @@
    "fieldtype": "Int",
    "in_list_view": 1,
    "label": "Sequence No"
+  },
+  {
+   "fieldname": "section_break_details",
+   "fieldtype": "Section Break",
+   "label": "Execution & Error Details"
+  },
+  {
+   "fieldname": "reference_doctype",
+   "fieldtype": "Data",
+   "label": "Reference DocType"
+  },
+  {
+   "fieldname": "reference_name",
+   "fieldtype": "Data",
+   "label": "Reference Name"
+  },
+  {
+   "fieldname": "stock_entry",
+   "fieldtype": "Link",
+   "label": "Stock Entry",
+   "options": "Stock Entry"
+  },
+  {
+   "default": "0",
+   "fieldname": "retry_count",
+   "fieldtype": "Int",
+   "label": "Retry Count"
+  },
+  {
+   "fieldname": "last_attempt_at",
+   "fieldtype": "Datetime",
+   "label": "Last Attempt At"
+  },
+  {
+   "fieldname": "error_message",
+   "fieldtype": "Small Text",
+   "label": "Error Message"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-14 21:58:17.840505",
+ "modified": "2026-12-09 22:40:00.000000",
  "modified_by": "Administrator",
  "module": "Jahan Kodak Sync",
  "name": "Local Stock Sync Log",

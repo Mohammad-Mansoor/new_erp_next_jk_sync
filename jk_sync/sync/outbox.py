@@ -1244,7 +1244,9 @@ def _send_stage1_http_batch(
 		"X-Branch-ID": config["branch_id"],
 		"X-Timestamp": timestamp_str,
 		"X-Signature": signature,
-		"Content-Type": "application/json",
+		# Frappe's pre-dispatch make_form_dict() runs json.loads() on raw bytes whenever
+		# Content-Type is application/json, before Stage 1 can gunzip Content-Encoding: gzip.
+		"Content-Type": "application/octet-stream" if use_gzip else "application/json",
 	}
 	if use_gzip:
 		headers["Content-Encoding"] = "gzip"
