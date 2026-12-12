@@ -163,6 +163,7 @@ class _ParsedDocPayload:
 	branch_id: str
 	owner_user: str
 	doc_dict: dict[str, Any]
+	superseded_closing_entries: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -293,6 +294,21 @@ def _validate_and_parse_event_payload(inbox_row: dict[str, Any]) -> _ParsedDocPa
 			f"payload.doc.branch_id '{payload_branch}' does not match Inbox branch_id '{branch_id}'.",
 		)
 
+	superseded_list: list[str] = []
+	if event_type == "POS Closing":
+		raw_superseded = payload_dict.get("superseded_closing_entries")
+		if isinstance(raw_superseded, list):
+			for item in raw_superseded:
+				if isinstance(item, str):
+					cleaned = item.strip()
+					if cleaned and cleaned != resolved_name and cleaned not in superseded_list:
+						superseded_list.append(cleaned)
+		amended_ref = doc_copy.get("amended_from")
+		if isinstance(amended_ref, str):
+			cleaned_amended = amended_ref.strip()
+			if cleaned_amended and cleaned_amended != resolved_name and cleaned_amended not in superseded_list:
+				superseded_list.append(cleaned_amended)
+
 	return _ParsedDocPayload(
 		event_type=event_type,
 		doctype=expected_doctype,
@@ -300,6 +316,7 @@ def _validate_and_parse_event_payload(inbox_row: dict[str, Any]) -> _ParsedDocPa
 		branch_id=branch_id,
 		owner_user=owner_user,
 		doc_dict=doc_copy,
+		superseded_closing_entries=tuple(superseded_list),
 	)
 
 
@@ -662,6 +679,19 @@ def _noop_validate_pos_opening_entry(self: Any, *args: Any, **kwargs: Any) -> No
 	return None
 
 
+def _noop_update_status_of_return_against(self: Any, *args: Any, **kwargs: Any) -> None:
+	"""Suppress ERPNext v15.123+ ``POSInvoice.update_status_of_return_against()`` in Stage 2.
+
+	Under concurrent Stage 2 (return submit) and Stage 3 (original consolidation), InnoDB
+	``REPEATABLE READ`` causes ``update_status_of_return_against()`` to read a stale snapshot
+	of ``return_against`` with ``consolidated_invoice = NULL`` and overwrite ``status`` from
+	``Consolidated`` back to ``Credit Note Issued`` (and risks AB-BA lock inversion with Stage 3).
+	Stage 3 owns consolidation status transitions on ``POS Invoice`` and the consolidated
+	``Sales Invoice``/Credit Note.
+	"""
+	return None
+
+
 def _resolve_renamed_item_code_in_tx(item_code: str) -> str:
 	"""Resolve an obsolete branch Item code via Cloud Rename Log when the Item was renamed on Cloud."""
 	code = (item_code or "").strip()
@@ -1006,6 +1036,14 @@ def _process_pos_invoice_in_tx(parsed: _ParsedDocPayload) -> _DocExecutionOutcom
 		if bypass_open_shift_check:
 			# Scoped instance bypass ONLY for verified delayed invoices linked to a valid Closed shift
 			existing.validate_pos_opening_entry = types.MethodType(_noop_validate_pos_opening_entry, existing)
+		if (
+			cint(existing.get("is_return")) == 1
+			and (existing.get("return_against") or "").strip()
+			and hasattr(existing, "update_status_of_return_against")
+		):
+			existing.update_status_of_return_against = types.MethodType(
+				_noop_update_status_of_return_against, existing
+			)
 		_stamp_owner_in_tx("POS Invoice", existing.name, parsed.owner_user)
 		existing.owner = parsed.owner_user
 		existing.submit()
@@ -1031,6 +1069,14 @@ def _process_pos_invoice_in_tx(parsed: _ParsedDocPayload) -> _DocExecutionOutcom
 	if bypass_open_shift_check:
 		# Scoped instance bypass ONLY for verified delayed invoices linked to a valid Closed shift
 		doc.validate_pos_opening_entry = types.MethodType(_noop_validate_pos_opening_entry, doc)
+	if (
+		cint(doc.get("is_return")) == 1
+		and (doc.get("return_against") or "").strip()
+		and hasattr(doc, "update_status_of_return_against")
+	):
+		doc.update_status_of_return_against = types.MethodType(
+			_noop_update_status_of_return_against, doc
+		)
 
 	# Phase 1D (Refinements #1 & #4): validate BEFORE doc.insert() so ERPNext's update_packing_list()
 	# can NEVER silently substitute parent item warehouse for a blank packed_items[].warehouse!
@@ -1168,12 +1214,21 @@ def _process_pos_exchange_in_tx(parsed: _ParsedDocPayload) -> _DocExecutionOutco
 	)
 
 
-def _check_pos_closing_prerequisites_in_tx(doc_dict: dict[str, Any], closing_name: str) -> None:
-	"""Verify POS Opening Entry is open and ALL pos_transactions are already consolidated.
+def _check_pos_closing_prerequisites_in_tx(
+	doc_dict: dict[str, Any],
+	closing_name: str,
+	*,
+	superseded_closing_entries: tuple[str, ...] = (),
+) -> list[str]:
+	"""Verify POS Opening Entry is open (or closed only by explicitly superseded closings) and
+	ALL pos_transactions are already consolidated.
 
 	Crucial Stage 2 boundary: prevents ``CustomPOSClosingEntry.on_submit()`` from accidentally
 	triggering synchronous or background POS consolidation inside Stage 2! Any referenced POS
 	Invoice not yet consolidated by Stage 3 defers cleanly as a retryable PROCESSED dependency.
+
+	Returns a list of submitted superseded ``POS Closing Entry`` names that may be safely
+	cancelled atomically before submitting ``closing_name``.
 	"""
 	company = (doc_dict.get("company") or "").strip()
 	pos_profile = (doc_dict.get("pos_profile") or "").strip()
@@ -1206,11 +1261,36 @@ def _check_pos_closing_prerequisites_in_tx(doc_dict: dict[str, Any], closing_nam
 			"OPENING_ENTRY_CANCELLED",
 			f"POS Opening Entry '{opening_ref}' is Cancelled.",
 		)
-	if poe.get("pos_closing_entry") and poe.get("pos_closing_entry") != closing_name:
-		raise Stage2DocumentConflictError(
-			"OPENING_ALREADY_CLOSED",
-			f"POS Opening Entry '{opening_ref}' is already closed by '{poe.get('pos_closing_entry')}'.",
-		)
+
+	superseded_set = {s.strip() for s in superseded_closing_entries if isinstance(s, str) and s.strip()}
+	conflicting_closings: list[str] = []
+	linked_closing = (poe.get("pos_closing_entry") or "").strip()
+	if linked_closing and linked_closing != closing_name:
+		conflicting_closings.append(linked_closing)
+
+	other_submitted = frappe.db.sql(
+		"""
+		SELECT `name`
+		FROM `tabPOS Closing Entry`
+		WHERE `pos_opening_entry` = %s
+			AND `docstatus` = 1
+			AND `name` != %s
+		ORDER BY `creation` ASC, `name` ASC
+		""",
+		(opening_ref, closing_name),
+	)
+	for row in other_submitted:
+		nm = str(row[0] or "").strip()
+		if nm and nm not in conflicting_closings:
+			conflicting_closings.append(nm)
+
+	if conflicting_closings:
+		unsuperseded = [nm for nm in conflicting_closings if nm not in superseded_set]
+		if unsuperseded:
+			raise Stage2DocumentConflictError(
+				"OPENING_ALREADY_CLOSED",
+				f"POS Opening Entry '{opening_ref}' is already closed by '{unsuperseded[0]}'.",
+			)
 
 	pos_txns = doc_dict.get("pos_transactions") or []
 	if isinstance(pos_txns, list):
@@ -1247,6 +1327,72 @@ def _check_pos_closing_prerequisites_in_tx(doc_dict: dict[str, Any], closing_nam
 					applies_to_stage="STAGE2",
 				)
 
+	return conflicting_closings
+
+
+def _cancel_superseded_pos_closings_in_tx(
+	superseded_names: list[str],
+	*,
+	opening_ref: str,
+	company: str,
+	pos_profile: str,
+) -> None:
+	"""Atomically cancel superseded Cloud POS Closing Entries that have zero linked Merge Logs.
+
+	Runs inside Stage 2's open ``strict_sync_transaction`` (no inner commit/rollback).
+	Refuses to auto-cancel any closing entry linked to submitted ``POS Invoice Merge Log``
+	records so no consolidated Sales Invoice, GL Entry, or Stock Ledger Entry can ever be
+	reversed implicitly.
+	"""
+	if not superseded_names:
+		return
+
+	for prev_name in superseded_names:
+		if not frappe.db.exists("POS Closing Entry", prev_name):
+			continue
+		prev_doc = frappe.get_doc("POS Closing Entry", prev_name, for_update=True)
+		if cint(prev_doc.docstatus) != 1:
+			continue
+		if (
+			(prev_doc.get("pos_opening_entry") or "").strip() != opening_ref
+			or (prev_doc.get("company") or "").strip() != company
+			or (prev_doc.get("pos_profile") or "").strip() != pos_profile
+		):
+			raise Stage2DocumentConflictError(
+				"OPENING_ALREADY_CLOSED",
+				f"POS Opening Entry '{opening_ref}' is already closed by '{prev_name}' "
+				f"with mismatched shift metadata.",
+			)
+		linked_ml = frappe.db.sql(
+			"""
+			SELECT `name`
+			FROM `tabPOS Invoice Merge Log`
+			WHERE `pos_closing_entry` = %s
+				AND `docstatus` = 1
+			LIMIT 1
+			""",
+			(prev_name,),
+		)
+		if linked_ml:
+			raise Stage2DocumentConflictError(
+				"OPENING_ALREADY_CLOSED",
+				f"POS Opening Entry '{opening_ref}' is already closed by '{prev_name}' "
+				f"which has submitted POS Invoice Merge Log '{linked_ml[0][0]}'.",
+			)
+		prev_doc.flags.ignore_permissions = True
+		prev_doc.cancel()
+		frappe.clear_document_cache("POS Closing Entry", prev_name)
+
+	# If POS Opening Entry still points to one of the already-cancelled superseded closings, clear it cleanly.
+	poe_doc = frappe.get_doc("POS Opening Entry", opening_ref, for_update=True)
+	if (poe_doc.get("pos_closing_entry") or "").strip() in set(superseded_names):
+		poe_doc.pos_closing_entry = None
+		poe_doc.set_status()
+		poe_doc.flags.ignore_permissions = True
+		poe_doc.save()
+
+	frappe.clear_document_cache("POS Opening Entry", opening_ref)
+
 
 def _process_pos_closing_in_tx(parsed: _ParsedDocPayload) -> _DocExecutionOutcome:
 	if frappe.db.exists("POS Closing Entry", parsed.docname):
@@ -1260,7 +1406,18 @@ def _process_pos_closing_in_tx(parsed: _ParsedDocPayload) -> _DocExecutionOutcom
 				reconciliation_mode=_classify_existing_submitted_mode("POS Closing Entry", existing.name),
 			)
 		# Existing verified Draft -> verify prerequisites (0 unconsolidated invoices!) & submit cleanly
-		_check_pos_closing_prerequisites_in_tx(existing.as_dict(), existing.name)
+		existing_dict = existing.as_dict()
+		superseded_to_cancel = _check_pos_closing_prerequisites_in_tx(
+			existing_dict,
+			existing.name,
+			superseded_closing_entries=parsed.superseded_closing_entries,
+		)
+		_cancel_superseded_pos_closings_in_tx(
+			superseded_to_cancel,
+			opening_ref=(existing_dict.get("pos_opening_entry") or "").strip(),
+			company=(existing_dict.get("company") or "").strip(),
+			pos_profile=(existing_dict.get("pos_profile") or "").strip(),
+		)
 		existing.flags.ignore_permissions = True
 		_stamp_owner_in_tx("POS Closing Entry", existing.name, parsed.owner_user)
 		existing.owner = parsed.owner_user
@@ -1273,7 +1430,17 @@ def _process_pos_closing_in_tx(parsed: _ParsedDocPayload) -> _DocExecutionOutcom
 			reconciliation_mode="SUBMITTED_EXISTING_DRAFT",
 		)
 
-	_check_pos_closing_prerequisites_in_tx(parsed.doc_dict, parsed.docname)
+	superseded_to_cancel = _check_pos_closing_prerequisites_in_tx(
+		parsed.doc_dict,
+		parsed.docname,
+		superseded_closing_entries=parsed.superseded_closing_entries,
+	)
+	_cancel_superseded_pos_closings_in_tx(
+		superseded_to_cancel,
+		opening_ref=(parsed.doc_dict.get("pos_opening_entry") or "").strip(),
+		company=(parsed.doc_dict.get("company") or "").strip(),
+		pos_profile=(parsed.doc_dict.get("pos_profile") or "").strip(),
+	)
 
 	sanitized, set_child_names = _prepare_doc_dict_for_insert(parsed)
 	doc = frappe.get_doc(sanitized)

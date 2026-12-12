@@ -334,6 +334,15 @@ def _validate_and_consolidate_pos_invoice_in_tx(
 				f"conflicting active Sales Invoice(s): {conflict_desc}.",
 			)
 		existing_ml = _find_submitted_merge_log_for_pos_invoice(pos_invoice_name)
+		if (pos_inv.get("status") or "").strip() != "Consolidated":
+			frappe.db.set_value(
+				"POS Invoice",
+				pos_invoice_name,
+				"status",
+				"Consolidated",
+				update_modified=False,
+			)
+			frappe.clear_document_cache("POS Invoice", pos_invoice_name)
 		return (
 			pos_invoice_name,
 			ConsolidationResult(
@@ -372,7 +381,7 @@ def _validate_and_consolidate_pos_invoice_in_tx(
 			orig_row = frappe.db.get_value(
 				"POS Invoice",
 				orig_name,
-				["name", "docstatus", "consolidated_invoice"],
+				["name", "docstatus", "status", "consolidated_invoice"],
 				as_dict=True,
 			)
 			if not orig_row or cint(orig_row.get("docstatus")) == 0:
@@ -387,13 +396,33 @@ def _validate_and_consolidate_pos_invoice_in_tx(
 					"RETURN_ORIGINAL_CANCELLED",
 					f"Linked return POS Invoice {pos_invoice_name!r} references Cancelled original {orig_name!r}.",
 				)
-			if not (orig_row.get("consolidated_invoice") or "").strip():
+			orig_si = (orig_row.get("consolidated_invoice") or "").strip()
+			if not orig_si:
 				raise Stage3RetryableDependencyError(
 					f"Original POS Invoice {orig_name!r} is not yet consolidated; deferring return {pos_invoice_name!r}.",
 					depends_on_doctype="POS Invoice",
 					depends_on_name=orig_name,
 					required_stage="PROCESSED",
 				)
+			if (orig_row.get("status") or "").strip() != "Consolidated":
+				orig_si_docstatus = frappe.db.get_value("Sales Invoice", orig_si, "docstatus")
+				if orig_si_docstatus is None or cint(orig_si_docstatus) != 1:
+					raise Stage3PermanentError(
+						"CONSOLIDATION_INCONSISTENT",
+						f"Original POS Invoice {orig_name!r} references consolidated_invoice={orig_si!r} "
+						f"with invalid docstatus={orig_si_docstatus!r}.",
+					)
+				# Self-heal drifted status (e.g. overwritten to 'Credit Note Issued' by ERPNext
+				# v15.123+ update_status_of_return_against under concurrent Stage 2/Stage 3) so
+				# POSInvoiceMergeLog.validate_pos_invoice_status() recognizes it as Consolidated.
+				frappe.db.set_value(
+					"POS Invoice",
+					orig_name,
+					"status",
+					"Consolidated",
+					update_modified=False,
+				)
+				frappe.clear_document_cache("POS Invoice", orig_name)
 
 	# Accounting B1: replay exact branch posting_date / posting_time onto POS Invoice Merge Log
 	replay_date = inbox_row.get("merge_log_posting_date") or pos_inv.get("posting_date")

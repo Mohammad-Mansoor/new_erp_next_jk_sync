@@ -119,10 +119,34 @@ def on_pos_opening_submit(doc, method):
 def on_pos_closing_submit(doc, method):
     if getattr(frappe.flags, "is_syncing", False) or not is_branch_server():
         return
-        
+
     # Optional: Find dependencies (POS Invoices in this closing)
     depends_on = []
     # We could parse the DB for tabBranch Sync Outbox where payload like %doc.name%,
     # but for safety and simplicity, we just enqueue it. The cloud can retry if needed.
-    
-    enqueue_event("POS Closing", {"doc": doc.as_dict()}, depends_on=depends_on)
+    payload = {"doc": doc.as_dict()}
+    opening_ref = (doc.get("pos_opening_entry") or "").strip() if hasattr(doc, "get") else (getattr(doc, "pos_opening_entry", None) or "").strip()
+    if opening_ref:
+        superseded = [
+            str(name).strip()
+            for name in frappe.get_all(
+                "POS Closing Entry",
+                filters={
+                    "pos_opening_entry": opening_ref,
+                    "docstatus": 2,
+                    "name": ["!=", doc.name],
+                },
+                pluck="name",
+                order_by="creation asc",
+                ignore_permissions=True,
+            )
+            if name and str(name).strip()
+        ]
+        amended_from = (doc.get("amended_from") or "").strip() if hasattr(doc, "get") else (getattr(doc, "amended_from", None) or "").strip()
+        if amended_from and amended_from != doc.name and amended_from not in superseded:
+            superseded.append(amended_from)
+        if superseded:
+            payload["superseded_closing_entries"] = superseded
+
+    enqueue_event("POS Closing", payload, depends_on=depends_on)
+
