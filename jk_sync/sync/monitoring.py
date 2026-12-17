@@ -82,10 +82,14 @@ def _age_seconds(older: Any, ref_now: datetime) -> int | None:
 
 def _read_rq_queue_depths() -> dict[str, Any]:
 	try:
-		from frappe.utils.background_jobs import get_queue
+		from frappe.utils.background_jobs import get_queue, get_queues_timeout
 
+		configured_queues = set(get_queues_timeout())
 		depths: dict[str, Any] = {}
 		for qname in ("default", "short", "jk_sync_stage2", "jk_sync_stage3"):
+			if qname not in configured_queues:
+				depths[qname] = None
+				continue
 			try:
 				q = get_queue(qname)
 				depths[qname] = int(q.count)
