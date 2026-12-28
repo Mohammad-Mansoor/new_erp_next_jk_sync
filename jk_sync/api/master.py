@@ -1,74 +1,145 @@
 import frappe
 import json
 
+from jk_sync.sync.master_registry import (
+    AUTHORITATIVE_SINGLE_DOCTYPES,
+    AUTHORITATIVE_SNAPSHOT_DOCTYPES,
+    BOOTSTRAP_DONE,
+    BOOTSTRAP_ELIGIBLE_DOCTYPES,
+    INITIAL_SYNC_CURSOR,
+    MASTER_SYNC_DOCTYPES,
+    build_authoritative_single,
+    build_authoritative_snapshot,
+)
+
+
 @frappe.whitelist(allow_guest=True)
 def get_master_updates():
     """
-    Called by branch servers to fetch new Customers, Configurations, and Stock Logs.
+    Called by branch servers to fetch new Customers, Configurations, Permissions,
+    Employees, Dashboards, and Stock Logs.
+
+    Rolling-upgrade compatibility:
+    - Older branches omit `supports_authoritative_snapshots`; Cloud responds with the
+      legacy payload format (keeping `Custom DocPerm` inside `master_data`).
+    - Upgraded branches pass `supports_authoritative_snapshots=True` along with live
+      `snapshot_hashes`, `single_hashes`, and any pending `bootstrap_cursors`.
     """
     branch_id = frappe.request.headers.get("X-Branch-ID")
     if not branch_id:
         return {"status": "FAILED", "message": "Missing Branch ID"}
-        
+
     try:
-        payload = json.loads(frappe.request.get_data())
+        payload = json.loads(frappe.request.get_data() or "{}")
     except Exception:
         payload = {}
-        
+    if not isinstance(payload, dict):
+        payload = {}
+
     last_sync = payload.get("last_master_data_sync")
     if not last_sync:
-        last_sync = "2000-01-01 00:00:00"
+        last_sync = INITIAL_SYNC_CURSOR
+
+    supports_snapshots = bool(payload.get("supports_authoritative_snapshots"))
+    snapshot_hashes = payload.get("snapshot_hashes") if isinstance(payload.get("snapshot_hashes"), dict) else {}
+    single_hashes = payload.get("single_hashes") if isinstance(payload.get("single_hashes"), dict) else {}
+    raw_bootstrap = payload.get("bootstrap_cursors") if isinstance(payload.get("bootstrap_cursors"), dict) else {}
+
+    # Strictly allowlist bootstrap DocTypes so untrusted payload keys are never queried
+    bootstrap_cursors = {}
+    if supports_snapshots:
+        for dt, cur in raw_bootstrap.items():
+            if dt in BOOTSTRAP_ELIGIBLE_DOCTYPES and cur != BOOTSTRAP_DONE:
+                cur_str = str(cur or "").strip()
+                bootstrap_cursors[dt] = cur_str if cur_str else INITIAL_SYNC_CURSOR
 
     current_sync_time = frappe.utils.now_datetime()
     safe_next_sync = current_sync_time
 
-    # Master DocTypes in dependency order
-    master_doctypes = [
-        "Role", "Custom DocPerm", "Company", "Branch", "Department", "Designation", "Cost Center", 
-        "Account", "Warehouse", "UOM", "Brand", "Tax Category", 
-        "Item Tax Template", "Sales Taxes and Charges Template",
-        "Item Group", "Customer Group", "Territory", "Mode of Payment",
-        "Currency", "Price List", "Sales Person", "Loyalty Program", "Promotional Scheme", "Pricing Rule",
-        "User", "Notification Settings", "Item", "Customer", "Address", "Contact", "Item Price", "POS Profile",
-        "Print Format"
-    ]
-    
     master_data_payload = {}
+    bootstrap_next_cursors = {}
     CHUNK_LIMIT = 2000
     has_more = False
-    
-    for dt in master_doctypes:
+
+    for dt in MASTER_SYNC_DOCTYPES:
+        # Upgraded branches receive authoritative snapshot DocTypes via SHA-256 snapshots
+        # rather than timestamp-incremental deltas (so hard deletes & resets propagate).
+        if supports_snapshots and dt in AUTHORITATIVE_SNAPSHOT_DOCTYPES:
+            continue
         if not frappe.db.exists("DocType", dt):
             continue
-            
+
+        is_bootstrap = dt in bootstrap_cursors
+        query_since = bootstrap_cursors[dt] if is_bootstrap else last_sync
+
         records = frappe.get_all(
-            dt, 
-            filters={"modified": (">", last_sync)},
+            dt,
+            fields=["name", "modified"],
+            filters={"modified": (">", query_since)},
             order_by="modified asc",
             limit=CHUNK_LIMIT,
-            ignore_permissions=True
+            ignore_permissions=True,
         )
-        
+
         doc_list = []
         for r in records:
             try:
                 doc = frappe.get_doc(dt, r.name)
+                doc_dict = doc.as_dict()
                 if dt == "User":
-                    # Passwords are not stored in the document directly anyway (in __Auth)
-                    pass
-                doc_list.append(doc.as_dict())
+                    # Passwords and API secrets live in __Auth (node-local); never broadcast
+                    # api_key to branches so local branch API tokens are never overwritten or collided.
+                    doc_dict.pop("api_key", None)
+                    doc_dict.pop("api_secret", None)
+                doc_list.append(doc_dict)
             except Exception as e:
                 frappe.log_error(f"Error serializing {dt} {r.name}: {str(e)}", "Master Sync Expansion Error")
-                
-        if len(records) == CHUNK_LIMIT:
-            has_more = True
-            last_record_modified = records[-1].get("modified")
-            if last_record_modified and last_record_modified < safe_next_sync:
-                safe_next_sync = last_record_modified
-                
+
+        if is_bootstrap:
+            if len(records) == CHUNK_LIMIT:
+                has_more = True
+                last_record_modified = records[-1].get("modified")
+                # Never clamp safe_next_sync from a bootstrap DocType so live branches
+                # never rewind their main cursor for Items/Customers/Accounts.
+                bootstrap_next_cursors[dt] = str(last_record_modified or query_since)
+            else:
+                bootstrap_next_cursors[dt] = BOOTSTRAP_DONE
+        else:
+            if len(records) == CHUNK_LIMIT:
+                has_more = True
+                last_record_modified = records[-1].get("modified")
+                if last_record_modified and last_record_modified < safe_next_sync:
+                    safe_next_sync = last_record_modified
+
         if doc_list:
             master_data_payload[dt] = doc_list
-            
+
+    # Build SHA-256 authoritative snapshots ONLY for tables whose hash changed on Cloud
+    authoritative_snapshots = {}
+    authoritative_singles = {}
+    if supports_snapshots:
+        for dt in AUTHORITATIVE_SNAPSHOT_DOCTYPES:
+            try:
+                snap = build_authoritative_snapshot(dt)
+                if snap is not None and snapshot_hashes.get(dt) != snap["sha256"]:
+                    authoritative_snapshots[dt] = snap
+            except Exception as e:
+                frappe.log_error(
+                    f"Error building authoritative snapshot for {dt}: {str(e)}",
+                    "Master Sync Expansion Error",
+                )
+
+        for dt in AUTHORITATIVE_SINGLE_DOCTYPES:
+            try:
+                snap = build_authoritative_single(dt)
+                if snap is not None and single_hashes.get(dt) != snap["sha256"]:
+                    authoritative_singles[dt] = snap
+            except Exception as e:
+                frappe.log_error(
+                    f"Error building authoritative single snapshot for {dt}: {str(e)}",
+                    "Master Sync Expansion Error",
+                )
+
     # Fetch Rename Logs
     rename_logs = []
     try:
@@ -121,26 +192,37 @@ def get_master_updates():
         for log in stock_logs:
             frappe.db.set_value("Cloud Stock Sync Log", log.name, "is_synced", 1)
 
+    snapshot_record_count = sum(int(s.get("count") or 0) for s in authoritative_snapshots.values()) + sum(
+        sum(len(rows) for rows in (s.get("tables") or {}).values())
+        for s in authoritative_singles.values()
+    )
+
     _record_cloud_master_poll(
         branch_id=branch_id,
         polled_at=current_sync_time,
         branch_cursor=str(last_sync),
         next_cursor=str(safe_next_sync),
-        master_count=sum(len(v) for v in master_data_payload.values()),
+        master_count=sum(len(v) for v in master_data_payload.values()) + snapshot_record_count,
         stock_count=len(stock_logs),
         rename_count=len(rename_logs),
         has_more=bool(has_more),
     )
 
-    return {
+    response_payload = {
         "status": "SUCCESS",
         "has_more": has_more,
         "next_sync_timestamp": str(safe_next_sync),
         "stock_deltas": stock_logs,
         "customer_merges": [], 
         "master_data": master_data_payload,
-        "rename_logs": rename_logs
+        "rename_logs": rename_logs,
     }
+    if supports_snapshots:
+        response_payload["authoritative_snapshots"] = authoritative_snapshots
+        response_payload["authoritative_singles"] = authoritative_singles
+        response_payload["bootstrap_next_cursors"] = bootstrap_next_cursors
+
+    return response_payload
 
 
 def _record_cloud_master_poll(

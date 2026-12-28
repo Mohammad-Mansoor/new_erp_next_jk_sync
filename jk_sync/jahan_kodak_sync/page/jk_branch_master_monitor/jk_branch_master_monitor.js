@@ -20,7 +20,7 @@ frappe.pages['jk-branch-master-monitor'].on_page_load = function (wrapper) {
 		if (['HEALTHY', 'ONLINE', 'PROCESSED', 'SUCCESS', 'Success', 'OK'].includes(st)) return 'jk-pill jk-pill-green';
 		if (['DEGRADED', 'PARTIAL_ERROR', 'STALE', 'PROCESSING'].includes(st)) return 'jk-pill jk-pill-yellow';
 		if (['CRITICAL', 'FAILED', 'Failed', 'OFFLINE', 'ERROR'].includes(st)) return 'jk-pill jk-pill-red';
-		if (['INSERT', 'UPDATE', 'RENAME'].includes(st)) return 'jk-pill jk-pill-blue';
+		if (['INSERT', 'UPDATE', 'RENAME', 'SNAPSHOT'].includes(st)) return 'jk-pill jk-pill-blue';
 		return 'jk-pill jk-pill-grey';
 	};
 
@@ -240,7 +240,7 @@ frappe.pages['jk-branch-master-monitor'].on_page_load = function (wrapper) {
 			: `<tr><td colspan="6" class="text-center text-muted py-3">${__('No master record apply events recorded in selected window yet.')}</td></tr>`;
 
 		$applyLogs.html(`
-			<div class="jk-section-title"><span>${__('Master Data Sync Audit Log (Warehouse, Account, Customer, POS Profile, Item, etc.)')} (${al.total})</span></div>
+			<div class="jk-section-title"><span>${__('Master Data Sync Audit Log (Items, Customers, Employees, Roles, Pages, Permissions, Dashboards, etc.)')} (${al.total})</span></div>
 			${summaryPills ? `<div class="mb-2">${summaryPills}</div>` : ''}
 			<div class="jk-table-wrap">
 				<table class="table table-bordered table-hover">
@@ -276,8 +276,27 @@ frappe.pages['jk-branch-master-monitor'].on_page_load = function (wrapper) {
 			</div>
 		`);
 
+		const authPerms = data.authoritative_permissions || [];
+		const bs = data.bootstrap_status || null;
+		const bsBadge = bs
+			? (bs.is_complete
+				? `<span class="jk-pill jk-pill-green">${__('One-Time Backfill Complete')} (${esc(bs.completed_count)}/${esc(bs.total_eligible)})</span>`
+				: `<span class="jk-pill jk-pill-yellow">${__('Backfill Pending')} (${esc(bs.completed_count)}/${esc(bs.total_eligible)}): ${esc((bs.pending_doctypes || []).join(', '))}</span>`)
+			: '';
+		const authHtml = authPerms.length
+			? `
+			<div class="jk-section-title"><span>${__('Authoritative Permission & Dashboard Mirrors (Local Copy)')}</span>${bsBadge}</div>
+			<div class="jk-table-wrap mb-3">
+				<table class="table table-bordered table-hover">
+					<thead><tr><th>${__('Permission DocType')}</th><th>${__('Sync Mode')}</th><th>${__('Local Rows')}</th><th>${__('Live SHA-256 Fingerprint')}</th></tr></thead>
+					<tbody>${authPerms.map((p) => `<tr><td><strong>${esc(p.doctype)}</strong></td><td><span class="jk-pill jk-pill-blue">${esc(p.kind)}</span></td><td>${esc(p.count)}</td><td class="jk-mono" title="${esc(p.sha256)}">${esc(p.short_sha256)}</td></tr>`).join('')}</tbody>
+				</table>
+			</div>`
+			: '';
+
 		const inv = data.local_inventory || [];
 		$inventory.html(`
+			${authHtml}
 			<div class="jk-section-title"><span>${__('Local Master Data Inventory Snapshot')}</span></div>
 			<div class="jk-table-wrap">
 				<table class="table table-bordered table-hover">
