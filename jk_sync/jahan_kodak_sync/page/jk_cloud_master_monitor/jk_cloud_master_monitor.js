@@ -250,8 +250,21 @@ frappe.pages['jk-cloud-master-monitor'].on_page_load = function (wrapper) {
 	}
 
 	function renderMasterStatsAndRecent(data) {
+		const authPerms = data.authoritative_permissions || [];
+		const authHtml = authPerms.length
+			? `
+			<div class="jk-section-title"><span>${__('Authoritative Permission & Dashboard Mirrors (Cloud Source of Truth)')}</span><span class="small text-muted">${__('Compared live via SHA-256 on every branch poll (includes additions, edits, and deletions)')}</span></div>
+			<div class="jk-table-wrap mb-3">
+				<table class="table table-bordered table-hover">
+					<thead><tr><th>${__('Permission DocType')}</th><th>${__('Sync Mode')}</th><th>${__('Active Rows')}</th><th>${__('Live SHA-256 Fingerprint')}</th></tr></thead>
+					<tbody>${authPerms.map((p) => `<tr><td><strong>${esc(p.doctype)}</strong></td><td><span class="jk-pill jk-pill-blue">${esc(p.kind)}</span></td><td>${esc(p.count)}</td><td class="jk-mono" title="${esc(p.sha256)}">${esc(p.short_sha256)}</td></tr>`).join('')}</tbody>
+				</table>
+			</div>`
+			: '';
+
 		const stats = data.master_by_doctype || [];
 		$masterStats.html(`
+			${authHtml}
 			<div class="jk-section-title"><span>${__('Master Data Inventory & Activity on Cloud')}</span></div>
 			<div class="jk-table-wrap">
 				<table class="table table-bordered table-hover">

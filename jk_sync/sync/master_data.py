@@ -7,17 +7,26 @@ import hmac
 import hashlib
 import uuid
 
+from jk_sync.sync.master_registry import (
+    AUTHORITATIVE_SINGLE_DOCTYPES,
+    AUTHORITATIVE_SNAPSHOT_DOCTYPES,
+    CHILD_UNIQUE_CONFLICT_SPECS,
+    MASTER_SYNC_DOCTYPES,
+    PERMISSION_CACHE_INVALIDATING_DOCTYPES,
+    RENAME_TRACKED_DOCTYPES,
+    UNIQUE_CONFLICT_SPECS,
+    apply_authoritative_single,
+    apply_authoritative_snapshot,
+    compute_local_single_hashes,
+    compute_local_snapshot_hashes,
+    get_pending_bootstrap_cursors,
+    invalidate_permission_and_ui_caches,
+    save_bootstrap_cursors,
+)
+
+
 def log_master_data_rename(doc, method, old=None, new=None, merge=False):
-    master_doctypes = [
-        "Role", "Custom DocPerm", "Company", "Branch", "Department", "Designation", "Cost Center", 
-        "Account", "Warehouse", "UOM", "Brand", "Tax Category", 
-        "Item Tax Template", "Sales Taxes and Charges Template",
-        "Item Group", "Customer Group", "Territory", "Mode of Payment", "POS Payment Method",
-        "Currency", "Price List", "Sales Person", "Loyalty Program", "Promotional Scheme", "Pricing Rule",
-        "User", "Item", "Customer", "Address", "Contact", "Item Price", "POS Profile",
-        "Print Format"
-    ]
-    if doc.doctype in master_doctypes:
+    if doc.doctype in RENAME_TRACKED_DOCTYPES:
         frappe.db.sql("""
             INSERT INTO `tabCloud Rename Log` (name, creation, reference_doctype, old_name, new_name)
             VALUES (%s, %s, %s, %s, %s)
@@ -199,7 +208,19 @@ def poll_master_data():
             config = frappe.get_single("Branch Sync Config")
             last_sync = config.last_master_data_sync or "2000-01-01 00:00:00"
 
-            payload_json = json.dumps({"last_master_data_sync": str(last_sync)})
+            snapshot_hashes = compute_local_snapshot_hashes()
+            single_hashes = compute_local_single_hashes()
+            bootstrap_cursors = get_pending_bootstrap_cursors()
+            cursor_before_batch = (str(last_sync), json.dumps(bootstrap_cursors, sort_keys=True))
+
+            request_payload = {
+                "last_master_data_sync": str(last_sync),
+                "supports_authoritative_snapshots": True,
+                "snapshot_hashes": snapshot_hashes,
+                "single_hashes": single_hashes,
+                "bootstrap_cursors": bootstrap_cursors,
+            }
+            payload_json = json.dumps(request_payload)
             canonical = f"{config.branch_id}{timestamp}{payload_json}"
             signature = hmac.new(
                 config.get_password("api_secret").encode('utf-8'),
@@ -236,15 +257,31 @@ def poll_master_data():
                 data = response.json().get("message", {})
                 master_data = data.get("master_data", {})
                 batch_count = sum(len(docs) for docs in master_data.values())
-                total_records += batch_count
+                snap_count = sum(
+                    int((s or {}).get("count") or 0)
+                    for s in (data.get("authoritative_snapshots") or {}).values()
+                ) + sum(
+                    sum(len(rows) for rows in ((s or {}).get("tables") or {}).values())
+                    for s in (data.get("authoritative_singles") or {}).values()
+                )
+                total_records += batch_count + snap_count
                 total_stocks += len(data.get("stock_deltas", []) or [])
                 total_renames += len(data.get("rename_logs", []) or [])
 
                 summary = process_master_updates(data) or {}
+                frappe.db.commit()
                 total_errors += int(summary.get("master_failed", 0)) + int(summary.get("stock_failed", 0)) + int(summary.get("renames_failed", 0))
 
                 has_more = data.get("has_more", False)
-                if not has_more or batch_count == 0:
+                reloaded_last_sync = (
+                    frappe.db.get_single_value("Branch Sync Config", "last_master_data_sync")
+                    or "2000-01-01 00:00:00"
+                )
+                cursor_after_batch = (
+                    str(reloaded_last_sync),
+                    json.dumps(get_pending_bootstrap_cursors(), sort_keys=True),
+                )
+                if not has_more or batch_count == 0 or cursor_after_batch == cursor_before_batch:
                     break
 
             except Exception as e:
@@ -294,17 +331,91 @@ def poll_master_data():
         "message": f"Master Data sync complete. Synced {total_records} records across {iterations} batch(es)."
     }
 
+def _resolve_child_unique_conflicts(child_doctype, parent_doctype, parent_name, child_dict):
+    """Detach conflicting non-PK UNIQUE child rows (e.g. Item Barcode.barcode) from other parents.
+
+    Must execute inside the caller's per-document SAVEPOINT so any subsequent error rolls back cleanly.
+    """
+    unique_cols = CHILD_UNIQUE_CONFLICT_SPECS.get(child_doctype)
+    if not unique_cols:
+        return
+
+    for col in unique_cols:
+        val = child_dict.get(col)
+        if val in (None, ""):
+            continue
+        frappe.db.sql(
+            f"DELETE FROM `tab{child_doctype}` WHERE `{col}` = %s AND NOT (`parent` = %s AND `parenttype` = %s)",
+            (val, parent_name, parent_doctype),
+        )
+
+
+def _is_noop_shift_type_watermark_update(existing_doc, incoming_dict):
+    """Return True if an incoming Shift Type differs ONLY on Cloud-only last_sync_of_checkin.
+
+    Prevents Phase 4's every-minute Shift Type.last_sync_of_checkin advances on Cloud HQ
+    from flooding Local Branch master apply logs with redundant no-op updates.
+    """
+    from frappe.utils import cint, get_time
+
+    ignored = {
+        "name",
+        "doctype",
+        "creation",
+        "modified",
+        "modified_by",
+        "owner",
+        "docstatus",
+        "idx",
+        "last_sync_of_checkin",
+        "_user_tags",
+        "_comments",
+        "_assign",
+        "_liked_by",
+    }
+    meta = frappe.get_meta("Shift Type")
+    for df in meta.fields:
+        fn = df.fieldname
+        if not fn or fn in ignored or df.fieldtype in ("Section Break", "Column Break", "Tab Break", "HTML", "Button", "Heading", "Table", "Table MultiSelect"):
+            continue
+        if fn not in incoming_dict:
+            continue
+        old_val = existing_doc.get(fn)
+        new_val = incoming_dict.get(fn)
+        if df.fieldtype in ("Int", "Check"):
+            if cint(old_val) != cint(new_val):
+                return False
+        elif df.fieldtype in ("Float", "Currency", "Percent"):
+            if abs(flt(old_val) - flt(new_val)) > 1e-6:
+                return False
+        elif df.fieldtype == "Time":
+            old_t = str(get_time(old_val)) if old_val not in (None, "") else ""
+            new_t = str(get_time(new_val)) if new_val not in (None, "") else ""
+            if old_t != new_t:
+                return False
+        else:
+            old_s = "" if old_val is None else str(old_val)
+            new_s = "" if new_val is None else str(new_val)
+            if old_s != new_s:
+                return False
+    return True
+
+
 def _sync_child_tables_for_bypass(dt, doc_name, doc_dict):
     """
     Manually sync child tables when using db_insert/db_update bypass methods.
     """
     meta = frappe.get_meta(dt)
     for df in meta.get_table_fields():
-        child_docs = doc_dict.get(df.fieldname, [])
-        # Always wipe existing children for this parent/field to ensure exact mirror
-        frappe.db.delete(df.options, {"parent": doc_name, "parentfield": df.fieldname})
-        
+        if df.fieldname not in doc_dict:
+            continue
+        child_docs = doc_dict.get(df.fieldname) or []
+        # Strictly include parenttype so shared child tables (like Has Role)
+        # never delete rows owned by another DocType with the same parent name.
+        frappe.db.delete(df.options, {"parent": doc_name, "parenttype": dt, "parentfield": df.fieldname})
+
         for i, child_dict in enumerate(child_docs):
+            _resolve_child_unique_conflicts(df.options, dt, doc_name, child_dict)
             child_doc = frappe.new_doc(df.options)
             child_doc.update(child_dict)
             child_doc.parent = doc_name
@@ -315,9 +426,52 @@ def _sync_child_tables_for_bypass(dt, doc_name, doc_dict):
                 child_doc.name = frappe.generate_hash(length=10)
             child_doc.db_insert()
 
+
+def _resolve_unique_field_conflicts(dt, doc_name, doc_dict):
+    """Prevent MariaDB 1062 duplicate-key errors on non-PK UNIQUE columns when values move between records."""
+    specs = UNIQUE_CONFLICT_SPECS.get(dt)
+    if not specs:
+        return
+
+    import random
+    import string
+
+    for fieldname, clear_to_null in specs:
+        if fieldname not in doc_dict:
+            continue
+        incoming_val = doc_dict.get(fieldname)
+        if clear_to_null and incoming_val == "":
+            # Normalize empty string to NULL so MariaDB UNIQUE indexes allow multiple unset rows
+            doc_dict[fieldname] = None
+            continue
+        if incoming_val in (None, ""):
+            continue
+
+        conflicting_name = frappe.db.get_value(
+            dt,
+            {fieldname: incoming_val, "name": ("!=", doc_name)},
+            "name",
+        )
+        if not conflicting_name:
+            continue
+
+        if clear_to_null:
+            frappe.db.set_value(dt, conflicting_name, fieldname, None, update_modified=False)
+        else:
+            random_suffix = "".join(random.choices(string.ascii_lowercase + string.digits, k=4))
+            base = str(incoming_val)[:130]
+            frappe.db.set_value(
+                dt,
+                conflicting_name,
+                fieldname,
+                f"{base}_{random_suffix}",
+                update_modified=False,
+            )
+
+
 def process_master_updates(data):
     """
-    Process the downloaded master data locally.
+    Process the downloaded master data, authoritative permission snapshots, and stock deltas locally.
     """
     batch_id = str(uuid.uuid4())[:16]
     try:
@@ -330,6 +484,8 @@ def process_master_updates(data):
         "renames_failed": 0,
         "master_applied": 0,
         "master_failed": 0,
+        "snapshots_applied": 0,
+        "snapshots_failed": 0,
         "stock_processed": 0,
         "stock_failed": 0,
     }
@@ -395,55 +551,57 @@ def process_master_updates(data):
                 frappe.log_error(frappe.get_traceback(), f"Offline Merge failed {old_name} -> {new_name}")
 
     # 2. Process Master Data (MUST run before Stock Deltas so new Items/Warehouses exist locally)
-    master_data = data.get("master_data", {})
-    master_doctypes = [
-        "Role", "Custom DocPerm", "Company", "Branch", "Department", "Designation", "Cost Center", 
-        "Account", "Warehouse", "UOM", "Brand", "Tax Category", 
-        "Item Tax Template", "Sales Taxes and Charges Template",
-        "Item Group", "Customer Group", "Territory", "Mode of Payment", "POS Payment Method",
-        "Currency", "Price List", "Sales Person", "Loyalty Program", "Promotional Scheme", "Pricing Rule",
-        "User", "Notification Settings", "Item", "Customer", "Address", "Contact", "Item Price", "POS Profile",
-        "Print Format"
-    ]
-    
+    master_data = data.get("master_data", {}) or {}
+    failed_doctypes = set()
+    cache_affected_doctypes = set()
+    permission_cache_dirty = False
+
     frappe.flags.is_syncing = True
     frappe.flags.in_import = True
     frappe.local.flags.ignore_chart_of_accounts = True
     frappe.local.flags.ignore_update_nsm = True
     try:
-        for dt in master_doctypes:
+        for dt in MASTER_SYNC_DOCTYPES:
             docs = master_data.get(dt, [])
             if not docs:
                 continue
-                
-            if frappe.get_meta(dt).is_tree:
+            if not frappe.db.exists("DocType", dt):
+                continue
+
+            meta = frappe.get_meta(dt)
+            if meta.is_tree:
                 docs = sorted(docs, key=lambda x: x.get("lft") or 0)
-                
-            for doc_dict in docs:
+
+            for raw_doc_dict in docs:
+                doc_dict = dict(raw_doc_dict)
                 doc_name = doc_dict.get("name")
-                
+                doc_dict.setdefault("doctype", dt)
+
                 # Prevent Frappe ORM TimestampMismatch errors by removing cloud timestamps
                 doc_dict.pop("modified", None)
                 doc_dict.pop("_original_modified", None)
                 doc_dict.pop("creation", None)
                 doc_dict.pop("owner", None)
                 doc_dict.pop("modified_by", None)
-                action_type = "INSERT"
-                
-                try:
-                    # Handle User username collision
-                    if dt == "User":
-                        incoming_username = doc_dict.get("username")
-                        if incoming_username:
-                            conflicting_user = frappe.db.get_value("User", {"username": incoming_username, "name": ("!=", doc_name)}, "name")
-                            if conflicting_user:
-                                import string, random
-                                random_suffix = ''.join(random.choices(string.ascii_lowercase + string.digits, k=4))
-                                frappe.db.set_value("User", conflicting_user, "username", f"{incoming_username}_{random_suffix}")
-                                frappe.db.commit()
 
-                    meta = frappe.get_meta(dt)
-                    
+                # Preserve node-local User API credentials (api_secret lives in __Auth and is never synced)
+                if dt == "User":
+                    doc_dict.pop("api_key", None)
+                    doc_dict.pop("api_secret", None)
+
+                # CRITICAL PRODUCTION SAFEGUARD:
+                # Biometric Employee Checkin records are created exclusively on Cloud HQ.
+                # Force Shift Type Auto Attendance off on Local Branch so HRMS's hourly
+                # scheduler never fabricates Absent Attendance records for synced Employees.
+                if dt == "Shift Type":
+                    doc_dict["enable_auto_attendance"] = 0
+                    doc_dict["auto_update_last_sync"] = 0
+
+                action_type = "INSERT"
+                frappe.db.savepoint("jk_master_doc")
+                try:
+                    _resolve_unique_field_conflicts(dt, doc_name, doc_dict)
+
                     # 1. Pop out ALL child tables from doc_dict so Frappe's ORM never sees them
                     child_tables_dict = {}
                     for df in meta.get_table_fields():
@@ -453,6 +611,9 @@ def process_master_updates(data):
                     if frappe.db.exists(dt, doc_name):
                         action_type = "UPDATE"
                         doc = frappe.get_doc(dt, doc_name)
+                        # Skip noisy Shift Type re-writes when only Cloud HQ's last_sync_of_checkin ticked
+                        if dt == "Shift Type" and _is_noop_shift_type_watermark_update(doc, doc_dict):
+                            continue
                         doc.update(doc_dict)
                         doc.flags.ignore_links = True
                         doc.flags.ignore_validate = True
@@ -464,10 +625,8 @@ def process_master_updates(data):
                         doc.run_before_save_methods = lambda *args, **kwargs: None
                         doc.run_post_save_methods = lambda *args, **kwargs: None
                         doc.run_method = lambda *args, **kwargs: None
-                        
+
                         doc.db_update()
-                        if dt == "Custom DocPerm":
-                            frappe.clear_cache(doctype=doc.parent)
                     else:
                         action_type = "INSERT"
                         doc = frappe.get_doc(doc_dict)
@@ -481,20 +640,26 @@ def process_master_updates(data):
                         doc.run_before_save_methods = lambda *args, **kwargs: None
                         doc.run_post_save_methods = lambda *args, **kwargs: None
                         doc.run_method = lambda *args, **kwargs: None
-                        
+
                         doc.name = doc_name
                         doc.db_insert()
-                            
-                        if dt == "Custom DocPerm":
-                            frappe.clear_cache(doctype=doc.parent)
-                            
+
                     # 2. UNIVERSAL CHILD TABLE INJECTOR
                     for df in meta.get_table_fields():
-                        child_docs = child_tables_dict.get(df.fieldname, [])
-                        # Wipe existing children for this parent/field to ensure exact mirror
-                        frappe.db.delete(df.options, {"parent": doc_name, "parentfield": df.fieldname})
-                        
+                        # Only replace a child table when that field is actually present in the
+                        # incoming Cloud payload (prevents wiping branch-only custom sub-tables).
+                        if df.fieldname not in child_tables_dict:
+                            continue
+                        child_docs = child_tables_dict.get(df.fieldname) or []
+                        # CRITICAL: always scope delete by parenttype as well as parent/parentfield
+                        # so shared child tables (e.g. Has Role) never touch other DocTypes.
+                        frappe.db.delete(
+                            df.options,
+                            {"parent": doc_name, "parenttype": dt, "parentfield": df.fieldname},
+                        )
+
                         for i, child_dict in enumerate(child_docs):
+                            _resolve_child_unique_conflicts(df.options, dt, doc_name, child_dict)
                             child_doc = frappe.new_doc(df.options)
                             child_doc.update(child_dict)
                             child_doc.parent = doc_name
@@ -504,6 +669,12 @@ def process_master_updates(data):
                             if not child_doc.name:
                                 child_doc.name = frappe.generate_hash(length=10)
                             child_doc.db_insert()
+
+                    if dt in PERMISSION_CACHE_INVALIDATING_DOCTYPES:
+                        permission_cache_dirty = True
+                        cache_affected_doctypes.add(dt)
+                        if dt == "Custom DocPerm" and getattr(doc, "parent", None):
+                            cache_affected_doctypes.add(str(doc.parent))
 
                     summary["master_applied"] += 1
                     _record_branch_master_apply_log(
@@ -515,7 +686,9 @@ def process_master_updates(data):
                         status="SUCCESS",
                     )
                 except Exception as e:
+                    frappe.db.rollback(save_point="jk_master_doc")
                     summary["master_failed"] += 1
+                    failed_doctypes.add(dt)
                     frappe.log_error(title="Master Data Sync Error", message=f"Failed to upsert {dt} {doc_name}: {str(e)}")
                     _record_branch_master_apply_log(
                         branch_id=branch_id,
@@ -526,28 +699,123 @@ def process_master_updates(data):
                         status="FAILED",
                         error_message=str(e),
                     )
-                    
+
             # Rebuild tree structure for Tree DocTypes after importing batch
-            if frappe.get_meta(dt).is_tree:
+            if meta.is_tree:
                 try:
-                    parent_field = "parent_" + dt.lower().replace(" ", "_")
+                    parent_field = getattr(meta, "nsm_parent_field", None) or (
+                        "parent_" + dt.lower().replace(" ", "_")
+                    )
                     from frappe.utils.nestedset import rebuild_tree
                     rebuild_tree(dt, parent_field)
                 except Exception as e:
                     frappe.log_error(title="Tree Rebuild Error", message=f"Failed to rebuild tree for {dt}: {str(e)}")
+
+        # 2b. Process SHA-256 Authoritative Permission Snapshots (Custom DocPerm, Custom Role, User Permission)
+        authoritative_snapshots = data.get("authoritative_snapshots") or {}
+        if isinstance(authoritative_snapshots, dict):
+            for dt in AUTHORITATIVE_SNAPSHOT_DOCTYPES:
+                snap = authoritative_snapshots.get(dt)
+                if not snap:
+                    continue
+                try:
+                    res = apply_authoritative_snapshot(dt, snap)
+                    if res.get("applied"):
+                        summary["snapshots_applied"] += 1
+                        summary["master_applied"] += int(res.get("count") or 0)
+                        permission_cache_dirty = True
+                        cache_affected_doctypes |= set(res.get("affected_doctypes") or set())
+                        _record_branch_master_apply_log(
+                            branch_id=branch_id,
+                            batch_id=batch_id,
+                            reference_doctype=dt,
+                            reference_name=f"SNAPSHOT ({res.get('count', 0)} rows)",
+                            action="SNAPSHOT",
+                            status="SUCCESS",
+                        )
+                except Exception as exc:
+                    summary["snapshots_failed"] += 1
+                    summary["master_failed"] += 1
+                    failed_doctypes.add(dt)
+                    frappe.log_error(
+                        title="Master Data Sync Error",
+                        message=f"Failed authoritative snapshot {dt}: {str(exc)}",
+                    )
+                    _record_branch_master_apply_log(
+                        branch_id=branch_id,
+                        batch_id=batch_id,
+                        reference_doctype=dt,
+                        reference_name="SNAPSHOT",
+                        action="SNAPSHOT",
+                        status="FAILED",
+                        error_message=str(exc),
+                    )
+
+        # 2c. Process SHA-256 Authoritative Single DocTypes (e.g. CEO Dashboard Access)
+        authoritative_singles = data.get("authoritative_singles") or {}
+        if isinstance(authoritative_singles, dict):
+            for dt in AUTHORITATIVE_SINGLE_DOCTYPES:
+                snap = authoritative_singles.get(dt)
+                if not snap:
+                    continue
+                try:
+                    res = apply_authoritative_single(dt, snap)
+                    if res.get("applied"):
+                        summary["snapshots_applied"] += 1
+                        summary["master_applied"] += max(1, int(res.get("count") or 0))
+                        permission_cache_dirty = True
+                        cache_affected_doctypes |= set(res.get("affected_doctypes") or set())
+                        _record_branch_master_apply_log(
+                            branch_id=branch_id,
+                            batch_id=batch_id,
+                            reference_doctype=dt,
+                            reference_name=f"SINGLE ({res.get('count', 0)} rows)",
+                            action="SNAPSHOT",
+                            status="SUCCESS",
+                        )
+                except Exception as exc:
+                    summary["snapshots_failed"] += 1
+                    summary["master_failed"] += 1
+                    failed_doctypes.add(dt)
+                    frappe.log_error(
+                        title="Master Data Sync Error",
+                        message=f"Failed authoritative single snapshot {dt}: {str(exc)}",
+                    )
+                    _record_branch_master_apply_log(
+                        branch_id=branch_id,
+                        batch_id=batch_id,
+                        reference_doctype=dt,
+                        reference_name="SINGLE",
+                        action="SNAPSHOT",
+                        status="FAILED",
+                        error_message=str(exc),
+                    )
     finally:
         frappe.flags.is_syncing = False
         frappe.flags.in_import = False
         frappe.local.flags.ignore_chart_of_accounts = False
         frappe.local.flags.ignore_update_nsm = False
-    
+
+    # 2d. Targeted permission/UI cache invalidation (never clears active sessions or Redis locks)
+    if permission_cache_dirty:
+        invalidate_permission_and_ui_caches(cache_affected_doctypes)
+
+    # 2e. Advance per-DocType bootstrap cursors ONLY for DocTypes with zero errors in this batch
+    bootstrap_next_cursors = data.get("bootstrap_next_cursors")
+    if isinstance(bootstrap_next_cursors, dict) and bootstrap_next_cursors:
+        save_bootstrap_cursors(bootstrap_next_cursors, failed_doctypes=failed_doctypes)
+
     # Update last_sync timestamp if we processed any master data payload
     if master_data:
         safe_next_sync = data.get("next_sync_timestamp")
         if not safe_next_sync:
             safe_next_sync = frappe.utils.now_datetime()
-            
-        frappe.db.set_value("Branch Sync Config", "Branch Sync Config", "last_master_data_sync", safe_next_sync)
+
+        bootstrap_keys = set(bootstrap_next_cursors.keys()) if isinstance(bootstrap_next_cursors, dict) else set()
+        regular_dts_present = any(dt not in bootstrap_keys for dt in master_data)
+        current_cursor = frappe.db.get_single_value("Branch Sync Config", "last_master_data_sync")
+        if regular_dts_present or not current_cursor or str(safe_next_sync) > str(current_cursor):
+            frappe.db.set_value("Branch Sync Config", "Branch Sync Config", "last_master_data_sync", safe_next_sync)
 
     # 3. Process Stock Deltas (Idempotent Pull Protocol + True Outcome ACK)
     stock_deltas = data.get("stock_deltas", [])

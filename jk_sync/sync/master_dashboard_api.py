@@ -16,44 +16,14 @@ from jk_sync.sync.dashboard_api import (
 	_parse_time_range,
 )
 from jk_sync.sync.heartbeat import check_redis_and_db_health, inspect_worker_health
+from jk_sync.sync.master_registry import (
+	MASTER_MONITOR_DOCTYPES as MASTER_SYNC_DOCTYPES,
+	SINGLE_SCHEMAS,
+	get_authoritative_permissions_summary,
+	get_bootstrap_progress_summary,
+)
 from jk_sync.sync.monitoring import _age_seconds, _iso_dt
 from jk_sync.sync.runtime_locks import redact_sensitive_text
-
-MASTER_SYNC_DOCTYPES: tuple[str, ...] = (
-	"Company",
-	"Branch",
-	"Department",
-	"Designation",
-	"Cost Center",
-	"Account",
-	"Warehouse",
-	"UOM",
-	"Brand",
-	"Tax Category",
-	"Item Tax Template",
-	"Sales Taxes and Charges Template",
-	"Item Group",
-	"Customer Group",
-	"Territory",
-	"Mode of Payment",
-	"Currency",
-	"Price List",
-	"Sales Person",
-	"Loyalty Program",
-	"Promotional Scheme",
-	"Pricing Rule",
-	"User",
-	"Notification Settings",
-	"Item",
-	"Customer",
-	"Address",
-	"Contact",
-	"Item Price",
-	"POS Profile",
-	"Print Format",
-	"Role",
-	"Custom DocPerm",
-)
 
 KEY_INVENTORY_DOCTYPES: tuple[str, ...] = (
 	"Company",
@@ -67,7 +37,63 @@ KEY_INVENTORY_DOCTYPES: tuple[str, ...] = (
 	"Item Price",
 	"POS Profile",
 	"User",
+	"Role Profile",
+	"Module Profile",
+	"Employee",
+	"Shift Type",
+	"Holiday List",
+	"Custom DocPerm",
+	"Custom Role",
+	"User Permission",
+	"Page",
+	"Dashboard",
+	"Workspace",
+	"CEO Dashboard Access",
 )
+
+
+def _single_doctype_stats(dt: str, win_start: datetime | None = None, end_dt: datetime | None = None) -> tuple[int, int, Any]:
+	"""Return (row_count, modified_in_range, last_modified_at) for an authoritative Single DocType."""
+	total = 0
+	in_range = 0
+	latest = None
+	try:
+		row = frappe.db.sql(
+			"SELECT `value` FROM `tabSingles` WHERE `doctype` = %s AND `field` = 'modified' LIMIT 1",
+			(dt,),
+		)
+		if row and row[0] and row[0][0]:
+			latest = _coerce_dt(row[0][0])
+	except Exception:
+		pass
+
+	spec = SINGLE_SCHEMAS.get(dt) or {}
+	for fieldname, tspec in (spec.get("tables") or {}).items():
+		child_dt = tspec["child_doctype"]
+		if not frappe.db.exists("DocType", child_dt):
+			continue
+		tbl = f"`tab{child_dt}`"
+		total += int(
+			frappe.db.sql(
+				f"SELECT COUNT(*) FROM {tbl} WHERE `parent` = %s AND `parenttype` = %s AND `parentfield` = %s",
+				(dt, dt, fieldname),
+			)[0][0]
+		)
+		if win_start is not None and end_dt is not None:
+			in_range += int(
+				frappe.db.sql(
+					f"SELECT COUNT(*) FROM {tbl} WHERE `parent` = %s AND `parenttype` = %s AND `parentfield` = %s AND `modified` >= %s AND `modified` <= %s",
+					(dt, dt, fieldname, win_start, end_dt),
+				)[0][0]
+			)
+		c_latest = frappe.db.sql(
+			f"SELECT MAX(`modified`) FROM {tbl} WHERE `parent` = %s AND `parenttype` = %s AND `parentfield` = %s",
+			(dt, dt, fieldname),
+		)[0][0]
+		c_dt = _coerce_dt(c_latest)
+		if c_dt and (latest is None or c_dt > latest):
+			latest = c_dt
+	return total, in_range, latest
 
 
 def _table_exists(table_name: str) -> bool:
@@ -283,6 +309,18 @@ def get_cloud_master_dashboard_data(filters: str | dict[str, Any] | None = None)
 		if not frappe.db.exists("DocType", dt):
 			continue
 		try:
+			if frappe.get_meta(dt).issingle:
+				cnt_total, cnt_win, latest = _single_doctype_stats(dt, win_start, end_dt)
+				master_by_doctype.append(
+					{
+						"doctype": dt,
+						"total": cnt_total,
+						"modified_in_range": cnt_win,
+						"last_modified_at": _iso_dt(latest),
+					}
+				)
+				continue
+
 			tbl = f"`tab{dt}`"
 			cnt_total = int(frappe.db.sql(f"SELECT COUNT(*) FROM {tbl}")[0][0])
 			cnt_win = int(
@@ -323,6 +361,7 @@ def get_cloud_master_dashboard_data(filters: str | dict[str, Any] | None = None)
 
 	recent_master_records.sort(key=lambda x: str(x.get("modified") or ""), reverse=True)
 	recent_master_records = recent_master_records[:40]
+	authoritative_permissions = get_authoritative_permissions_summary()
 
 	# 4. Rename Logs, Customer Merges & Expansion Errors
 	rename_logs = [
@@ -386,6 +425,7 @@ def get_cloud_master_dashboard_data(filters: str | dict[str, Any] | None = None)
 			"total_pages": max(1, math.ceil(total_stock_rows / page_size)) if total_stock_rows else 1,
 			"items": safe_stock_logs,
 		},
+		"authoritative_permissions": authoritative_permissions,
 		"master_by_doctype": master_by_doctype,
 		"recent_master_records": recent_master_records,
 		"rename_logs": rename_logs,
@@ -615,12 +655,19 @@ def get_branch_master_dashboard_data(filters: str | dict[str, Any] | None = None
 		if not frappe.db.exists("DocType", dt):
 			continue
 		try:
+			if frappe.get_meta(dt).issingle:
+				cnt, _cnt_win, latest = _single_doctype_stats(dt)
+				local_inventory.append({"doctype": dt, "count": cnt, "last_modified_at": _iso_dt(latest)})
+				continue
 			tbl = f"`tab{dt}`"
 			cnt = int(frappe.db.sql(f"SELECT COUNT(*) FROM {tbl}")[0][0])
 			latest = frappe.db.sql(f"SELECT MAX(`modified`) FROM {tbl}")[0][0]
 			local_inventory.append({"doctype": dt, "count": cnt, "last_modified_at": _iso_dt(latest)})
 		except Exception:
 			continue
+
+	authoritative_permissions = get_authoritative_permissions_summary()
+	bootstrap_status = get_bootstrap_progress_summary()
 
 	rename_logs = [
 		{
@@ -706,6 +753,8 @@ def get_branch_master_dashboard_data(filters: str | dict[str, Any] | None = None
 		},
 		"apply_summary": apply_summary,
 		"apply_logs": apply_logs_page,
+		"authoritative_permissions": authoritative_permissions,
+		"bootstrap_status": bootstrap_status,
 		"local_inventory": local_inventory,
 		"rename_logs": rename_logs,
 		"error_logs": error_logs,
